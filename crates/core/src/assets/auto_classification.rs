@@ -22,7 +22,7 @@ use std::sync::Arc;
 /// - DERIVATIVE: OPTION, FUTURE, OTC_DERIVATIVE, CFD
 /// - CASH_FX: CASH, DEPOSIT, FX_POSITION
 /// - DIGITAL_ASSET: CRYPTO_NATIVE, STABLECOIN, TOKENIZED_SECURITY
-fn map_quote_type_to_instrument_type(quote_type: &str) -> Option<&'static str> {
+pub fn map_quote_type_to_instrument_type(quote_type: &str) -> Option<&'static str> {
     match quote_type.to_uppercase().as_str() {
         "EQUITY" => Some("STOCK_COMMON"),
         "ETF" => Some("ETF"),
@@ -47,7 +47,7 @@ fn map_quote_type_to_instrument_type(quote_type: &str) -> Option<&'static str> {
 /// Maps Yahoo quote_type to asset_classes taxonomy category ID
 /// Asset classes: CASH, EQUITY, FIXED_INCOME, REAL_ESTATE, COMMODITIES, ALTERNATIVES, DIGITAL_ASSETS
 /// Note: Cash is assigned to CASH_BANK_DEPOSITS (child of CASH) for drill-down support
-fn map_quote_type_to_asset_class(quote_type: &str) -> Option<&'static str> {
+pub fn map_quote_type_to_asset_class(quote_type: &str) -> Option<&'static str> {
     match quote_type.to_uppercase().as_str() {
         // Equity class: stocks, ETFs, mutual funds, options
         "EQUITY" | "ETF" | "MUTUALFUND" | "MUTUAL FUND" | "INDEX" | "OPTION" => Some("EQUITY"),
@@ -68,7 +68,7 @@ fn map_quote_type_to_asset_class(quote_type: &str) -> Option<&'static str> {
 
 /// Maps Yahoo sector name to GICS sector category ID
 /// Yahoo uses simplified names, GICS uses formal names
-fn map_sector_to_gics(sector: &str) -> Option<&'static str> {
+pub fn map_sector_to_gics(sector: &str) -> Option<&'static str> {
     // Normalize sector name for matching
     let sector_lower = sector.to_lowercase();
 

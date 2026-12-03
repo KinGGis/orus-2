@@ -39,6 +39,7 @@ pub use assets_model::{
 pub use assets_service::AssetService;
 pub use assets_traits::{AssetRepositoryTrait, AssetServiceTrait};
 pub use auto_classification::{
+    map_quote_type_to_asset_class, map_quote_type_to_instrument_type, map_sector_to_gics,
     AutoClassificationService, ClassificationInput, ClassificationResult,
 };
 pub use classification_service::{
