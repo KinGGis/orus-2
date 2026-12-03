@@ -346,7 +346,17 @@ impl IbkrTokenManager {
             ("client_id", self.client_id.as_str()),
             ("resource", IBKR_MCP_RESOURCE),
         ];
-        let token = self.post_token(&params).await?;
+        let token = match self.post_token(&params).await {
+            Ok(token) => token,
+            Err(e) => {
+                // A dead grant never recovers: forget it so the status reports
+                // the disconnection and the UI offers to reconnect.
+                if is_dead_grant(&e) {
+                    self.disconnect().await?;
+                }
+                return Err(e);
+            }
+        };
 
         // IBKR rotates the refresh token: losing the new one would strand the
         // integration and force another human consent.
@@ -415,9 +425,23 @@ impl IbkrTokenManager {
     }
 }
 
+fn is_dead_grant(error: &Error) -> bool {
+    error.to_string().contains("invalid_grant")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_invalid_grant_is_a_dead_grant() {
+        assert!(is_dead_grant(&Error::Unexpected(
+            "IBKR token request rejected (HTTP 400 Bad Request): invalid_grant Authorization grant has expired".into()
+        )));
+        assert!(!is_dead_grant(&Error::Unexpected(
+            "IBKR token request failed: tcp connect error".into()
+        )));
+    }
 
     #[derive(Debug)]
     struct Layer {
