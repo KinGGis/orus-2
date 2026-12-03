@@ -677,7 +677,267 @@ async fn run_ibkr_sync(state: Arc<AppState>, client: IbkrMcpClient) -> Result<Sy
         warn!("[IBKR] NAV history import skipped: {}", err);
     }
 
+    // IBKR tickers never resolve through the market-data enrichment, which
+    // left every IBKR position "Unknown" in the allocation charts.
+    match classify_ibkr_assets(&state, &client).await {
+        Ok(count) => info!("[IBKR] Classified {count} assets"),
+        Err(err) => warn!("[IBKR] Asset classification skipped: {}", err),
+    }
+
     Ok(result)
+}
+
+/// Source tag of the taxonomy assignments written from IBKR data. Like
+/// "AUTO", it is machine-owned: a later sync may replace it, whereas any other
+/// source is the user's and is never touched.
+const IBKR_CLASSIFICATION_SOURCE: &str = "IBKR";
+
+/// Taxonomy decisions for one asset: `(taxonomy_id, [(category_id, weight)])`.
+type TaxonomyDecisions = Vec<(&'static str, Vec<(String, i32)>)>;
+
+/// Classify every position of the IBKR account from IBKR's own contract data,
+/// completed by Yahoo with the ticker suffixed from the IBKR listing.
+async fn classify_ibkr_assets(state: &AppState, client: &IbkrMcpClient) -> CoreResult<usize> {
+    use wealthfolio_connect::broker::BrokerApiClient;
+    use wealthfolio_connect::ibkr::classification::{
+        exchange_to_mic, fund_asset_class, is_depositary_receipt, issuer_country_code,
+        looks_like_fund, themes_to_gics,
+    };
+    use wealthfolio_core::accounts::AccountServiceTrait;
+    use wealthfolio_core::assets::{
+        map_quote_type_to_asset_class, map_quote_type_to_instrument_type, map_sector_to_gics,
+        ClassificationInput,
+    };
+
+    let accounts = state.account_service.get_active_non_archived_accounts()?;
+    let Some(account) = accounts
+        .iter()
+        .find(|acc| acc.provider_account_id.as_deref() == Some(IBKR_ACCOUNT_ID))
+    else {
+        return Ok(0);
+    };
+
+    let base_currency = state.base_currency.read().unwrap().clone();
+    let asset_ids_by_symbol: HashMap<String, String> = state
+        .holdings_service
+        .get_holdings(&account.id, &base_currency)
+        .await?
+        .into_iter()
+        .filter_map(|holding| holding.instrument)
+        .map(|instrument| (instrument.symbol.to_uppercase(), instrument.id))
+        .collect();
+
+    let region_categories: Vec<(String, String)> = state
+        .taxonomy_service
+        .get_taxonomy("regions")?
+        .map(|taxonomy| {
+            taxonomy
+                .categories
+                .into_iter()
+                .map(|category| (category.id, category.name.to_lowercase()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let region_by_id = |id: String| region_categories.iter().any(|(c, _)| *c == id).then_some(id);
+    let region_by_name = |name: &str| {
+        let name = name.to_lowercase();
+        region_categories
+            .iter()
+            .find(|(id, n)| id.starts_with("country_") && *n == name)
+            .map(|(id, _)| id.clone())
+    };
+
+    let holdings = client.get_account_holdings(IBKR_ACCOUNT_ID).await?;
+    let mut classified = 0;
+
+    for position in holdings.positions.unwrap_or_default() {
+        let Some(symbol) = position
+            .symbol
+            .as_ref()
+            .and_then(|s| s.symbol.as_ref())
+            .and_then(|s| s.symbol.clone())
+        else {
+            continue;
+        };
+        let Some(contract_id) = position
+            .symbol
+            .as_ref()
+            .and_then(|s| s.id.as_ref())
+            .and_then(|id| id.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let Some(asset_id) = asset_ids_by_symbol.get(&symbol.to_uppercase()) else {
+            warn!("[IBKR] No held asset matches {symbol}, not classified");
+            continue;
+        };
+        let asset = state.asset_service.get_asset_by_id(asset_id)?;
+
+        let info = match client.contract_info(contract_id, &symbol).await {
+            Ok(info) => info.unwrap_or_default(),
+            Err(err) => {
+                warn!("[IBKR] Contract details unavailable for {symbol}: {err}");
+                Default::default()
+            }
+        };
+        let description = info
+            .description
+            .clone()
+            .or_else(|| asset.name.clone())
+            .unwrap_or_default();
+        let depositary_receipt = is_depositary_receipt(&description);
+        let mut fund = looks_like_fund(&description);
+
+        let theme_sector = if fund {
+            None
+        } else {
+            themes_to_gics(&client.company_themes(contract_id).await)
+        };
+        let ibkr_region = issuer_country_code(&info)
+            .and_then(|code| region_by_id(format!("country_{}", code.to_uppercase())));
+
+        // Yahoo only knows non-US listings by their suffixed ticker. The MIC is
+        // set on a copy: persisting it would change the asset's identity.
+        let listing_mic = info.exchange.as_deref().and_then(exchange_to_mic);
+        let yahoo = if fund || theme_sector.is_none() || ibkr_region.is_none() {
+            let mut lookup = asset.clone();
+            if lookup.instrument_exchange_mic.is_none() {
+                lookup.instrument_exchange_mic = listing_mic.map(String::from);
+            }
+            match state.quote_service.get_asset_profile(&lookup).await {
+                Ok(profile) => Some(profile),
+                Err(err) => {
+                    warn!("[IBKR] Market data profile unavailable for {symbol}: {err}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let quote_type = yahoo.as_ref().and_then(|p| p.asset_type.clone());
+        if matches!(
+            quote_type.as_deref().map(str::to_uppercase).as_deref(),
+            Some("ETF" | "MUTUALFUND")
+        ) {
+            fund = true;
+        }
+        let yahoo_input = yahoo.as_ref().map(|profile| {
+            ClassificationInput::from_provider_profile(
+                profile.asset_type.as_deref(),
+                None,
+                profile.sectors.as_deref(),
+                None,
+                profile.countries.as_deref(),
+                // A listing says where a fund is domiciled, not where a
+                // company operates (Seiko Epson trades in Frankfurt).
+                if fund { listing_mic } else { None },
+            )
+        });
+
+        let instrument_type = if fund {
+            quote_type
+                .as_deref()
+                .and_then(map_quote_type_to_instrument_type)
+                .unwrap_or("ETF")
+        } else if depositary_receipt {
+            "DEPOSITARY_RECEIPT"
+        } else {
+            "STOCK_COMMON"
+        };
+        let asset_class = if fund {
+            fund_asset_class(&description)
+                .or_else(|| quote_type.as_deref().and_then(map_quote_type_to_asset_class))
+                .unwrap_or("EQUITY")
+        } else {
+            "EQUITY"
+        };
+
+        let mut sectors: Vec<(String, i32)> = Vec::new();
+        match theme_sector.filter(|_| !fund) {
+            Some(gics) => sectors.push((gics.to_string(), 10000)),
+            None => {
+                for sector in yahoo_input.iter().flat_map(|input| &input.sectors) {
+                    let Some(gics) = map_sector_to_gics(&sector.name) else {
+                        continue;
+                    };
+                    let weight = (sector.weight * 10000.0).round() as i32;
+                    match sectors.iter_mut().find(|(id, _)| id == gics) {
+                        Some((_, total)) => *total += weight,
+                        None => sectors.push((gics.to_string(), weight)),
+                    }
+                }
+                sectors.retain(|(_, weight)| *weight > 0);
+            }
+        }
+
+        let yahoo_region = yahoo_input
+            .as_ref()
+            .and_then(|input| input.country.as_deref())
+            .and_then(region_by_name);
+        let region = yahoo_region.or(if fund { None } else { ibkr_region });
+
+        let decisions: TaxonomyDecisions = vec![
+            ("instrument_type", vec![(instrument_type.to_string(), 10000)]),
+            ("asset_classes", vec![(asset_class.to_string(), 10000)]),
+            ("industries_gics", sectors),
+            ("regions", region.map(|id| vec![(id, 10000)]).unwrap_or_default()),
+        ];
+        match apply_classification(state, asset_id, decisions).await {
+            Ok(()) => classified += 1,
+            Err(err) => warn!("[IBKR] Classification of {symbol} not stored: {err}"),
+        }
+    }
+
+    Ok(classified)
+}
+
+/// Write the decisions, taxonomy by taxonomy. A taxonomy the user classified
+/// by hand is left alone, and so is one we have nothing to say about.
+async fn apply_classification(
+    state: &AppState,
+    asset_id: &str,
+    decisions: TaxonomyDecisions,
+) -> CoreResult<()> {
+    use wealthfolio_core::taxonomies::NewAssetTaxonomyAssignment;
+
+    let existing = state.taxonomy_service.get_asset_assignments(asset_id)?;
+    for (taxonomy_id, categories) in decisions {
+        if categories.is_empty() {
+            continue;
+        }
+        let current: Vec<_> = existing
+            .iter()
+            .filter(|a| a.taxonomy_id == taxonomy_id)
+            .collect();
+        let machine_owned = |source: &str| {
+            source.eq_ignore_ascii_case("AUTO")
+                || source.eq_ignore_ascii_case(IBKR_CLASSIFICATION_SOURCE)
+        };
+        if current.iter().any(|a| !machine_owned(&a.source)) {
+            continue;
+        }
+
+        for stale in current
+            .iter()
+            .filter(|a| !categories.iter().any(|(id, _)| *id == a.category_id))
+        {
+            state.taxonomy_service.remove_asset_assignment(&stale.id).await?;
+        }
+        for (category_id, weight) in categories {
+            state
+                .taxonomy_service
+                .assign_asset_to_category(NewAssetTaxonomyAssignment {
+                    id: None,
+                    asset_id: asset_id.to_string(),
+                    taxonomy_id: taxonomy_id.to_string(),
+                    category_id,
+                    weight,
+                    source: IBKR_CLASSIFICATION_SOURCE.to_string(),
+                })
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// Historise the three figures IBKR derives: its allocation breakdown, its

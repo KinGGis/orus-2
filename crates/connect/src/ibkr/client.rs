@@ -427,6 +427,39 @@ impl IbkrMcpClient {
         Ok(price_bars(&parsed))
     }
 
+    /// Listing details of one contract, found back through its ticker.
+    pub async fn contract_info(
+        &self,
+        contract_id: i64,
+        symbol: &str,
+    ) -> Result<Option<super::classification::IbkrContractInfo>> {
+        let value = self
+            .mcp
+            .call_tool("search_contracts", json!({ "query": symbol }))
+            .await?;
+        Ok(super::classification::parse_contract_info(&value, contract_id))
+    }
+
+    /// IBKR's investment themes for a contract, best-ranked first. Many
+    /// foreign listings, ADRs and ETFs have none: IBKR then answers with an
+    /// error, which means "no themes" here.
+    pub async fn company_themes(&self, contract_id: i64) -> Vec<String> {
+        match self
+            .mcp
+            .call_tool(
+                "get_company_themes",
+                json!({ "contract_id": contract_id, "max_companies": 1 }),
+            )
+            .await
+        {
+            Ok(value) => super::classification::parse_theme_names(&value),
+            Err(e) => {
+                log::debug!("[IBKR] No themes for contract {contract_id}: {e}");
+                Vec::new()
+            }
+        }
+    }
+
     /// Fetch every available trade window and merge them.    ///
     /// The windows overlap (year-to-date covers the recent quarters), so
     /// deduplication by `trade_id` is mandatory — without it a sync would

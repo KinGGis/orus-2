@@ -5,6 +5,7 @@
 //! drift that produced phantom positions and an inflated NAV.
 
 pub mod allocation;
+pub mod classification;
 pub mod client;
 pub mod mcp;
 pub mod models;
