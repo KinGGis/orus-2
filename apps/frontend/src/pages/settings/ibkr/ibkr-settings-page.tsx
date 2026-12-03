@@ -167,6 +167,7 @@ export default function IbkrSettingsPage() {
             : "Raison inconnue.",
         variant: "destructive",
       });
+      fetchStatus();
     } finally {
       setIsSyncing(false);
     }
