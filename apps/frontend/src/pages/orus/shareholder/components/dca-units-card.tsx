@@ -5,13 +5,13 @@
 import { Card } from "@wealthfolio/ui/components/ui/card";
 import { Skeleton } from "@wealthfolio/ui/components/ui/skeleton";
 
-import { useMyDcaUnits } from "@/features/orus-integration";
+import { useMyDca } from "@/features/orus-integration";
 
 const fmt = (value: number, digits = 2) =>
   value.toLocaleString("fr-FR", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
 export function DcaUnitsCard() {
-  const { data, isLoading } = useMyDcaUnits();
+  const { data, isLoading } = useMyDca();
 
   if (isLoading) return <Skeleton className="h-20 w-full" />;
   if (!data || data.lines.length === 0) return null;

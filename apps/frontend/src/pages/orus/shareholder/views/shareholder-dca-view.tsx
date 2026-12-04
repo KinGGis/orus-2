@@ -2002,6 +2002,409 @@ function SettlementTab() {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Investor portal (DFC-DCA-002 §3.1)
+// ---------------------------------------------------------------------------
+
+const DOCUMENT_TYPES = ["nav_closing", "statement", "other"];
+const SUPPORT_STATUSES = ["open", "answered", "closed"];
+const DOCUMENT_EDIT_FIELDS: Field[] = [
+  { name: "title", label: "Titre" },
+  { name: "reference", label: "Référence" },
+  { name: "published", label: "Publié", type: "checkbox" },
+];
+const FAQ_FIELDS: Field[] = [
+  { name: "question", label: "Question", required: true },
+  { name: "answer", label: "Réponse", type: "textarea", required: true },
+  { name: "sortOrder", label: "Ordre", type: "number" },
+  { name: "published", label: "Publiée", type: "checkbox" },
+];
+const RESPOND_FIELDS: Field[] = [
+  { name: "response", label: "Réponse", type: "textarea" },
+  { name: "status", label: "Statut", type: "select", options: SUPPORT_STATUSES },
+];
+
+const readAsDataUrl = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error ?? new Error("Lecture du fichier impossible"));
+    reader.readAsDataURL(file);
+  });
+
+function UploadDocumentButton() {
+  const [open, setOpen] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const mutation = useDcaMutation<Row>();
+  const { toast } = useToast();
+  const set = (name: string) => (v: string) => setValues((prev) => ({ ...prev, [name]: v }));
+  const type = values.documentType ?? "nav_closing";
+
+  const submit = async () => {
+    if (!file) return;
+    const args: DcaArgs = {
+      documentType: type,
+      fileName: file.name,
+      mimeType: file.type || "application/pdf",
+      contentBase64: await readAsDataUrl(file),
+    };
+    for (const key of ["period", "userId", "title", "reference"]) {
+      const value = values[key]?.trim();
+      if (value) args[key] = value;
+    }
+    mutation.mutate(
+      { name: "upload_document", args },
+      {
+        onSuccess: () => {
+          setOpen(false);
+          toast({ title: "Document publié" });
+        },
+        onError: (e) =>
+          toast({ title: "Refusé", description: (e as Error).message, variant: "destructive" }),
+      },
+    );
+  };
+
+  return (
+    <>
+      <Button
+        size="sm"
+        onClick={() => {
+          setFile(null);
+          setValues({ documentType: "nav_closing" });
+          setOpen(true);
+        }}
+      >
+        Déposer un document
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Document du programme</DialogTitle>
+            <DialogDescription>
+              Un arrêté de NAV est visible par tous les souscripteurs certifiés ; un relevé
+              uniquement par son souscripteur. 5 Mo maximum.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3">
+            <div className="grid gap-1.5">
+              <Label>Type *</Label>
+              <Select value={type} onValueChange={set("documentType")}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {DOCUMENT_TYPES.map((o) => (
+                    <SelectItem key={o} value={o}>
+                      {o}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1.5">
+              <Label>Fichier *</Label>
+              <Input
+                type="file"
+                accept="application/pdf"
+                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label>Mois{type === "nav_closing" && " *"}</Label>
+              <Input
+                type="month"
+                value={values.period ?? ""}
+                onChange={(e) => set("period")(e.target.value)}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label>Souscripteur{type === "statement" ? " *" : " (vide = tous)"}</Label>
+              <ShareholderSelect value={values.userId ?? ""} onChange={set("userId")} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label>Titre</Label>
+              <Input value={values.title ?? ""} onChange={(e) => set("title")(e.target.value)} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label>Référence</Label>
+              <Input
+                value={values.reference ?? ""}
+                onChange={(e) => set("reference")(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              Annuler
+            </Button>
+            <Button
+              disabled={
+                mutation.isPending ||
+                !file ||
+                (type === "nav_closing" && !values.period) ||
+                (type === "statement" && !values.userId)
+              }
+              onClick={() => void submit()}
+            >
+              {mutation.isPending ? "…" : "Déposer"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function PortalTab() {
+  const documents = useDcaQuery<Row[]>("list_documents");
+  const requests = useDcaQuery<Row[]>("list_support_requests");
+  const faq = useDcaQuery<Row[]>("list_faq");
+  const preferences = useDcaQuery<Row[]>("list_investor_preferences");
+  const audit = useDcaQuery<Row[]>("list_portal_audit", { limit: 100 });
+
+  return (
+    <div className="space-y-4">
+      <Section
+        title="Documents"
+        description="Arrêtés de NAV et relevés téléchargeables par les souscripteurs certifiés (AL-08)."
+        actions={<UploadDocumentButton />}
+      >
+        <Loading loading={documents.isLoading} error={documents.error}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Mois</TableHead>
+                <TableHead>Document</TableHead>
+                <TableHead>Destinataire</TableHead>
+                <TableHead>Taille</TableHead>
+                <TableHead>Publié</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(documents.data ?? []).length === 0 && <Empty cols={6} />}
+              {(documents.data ?? []).map((d) => (
+                <TableRow key={d.id}>
+                  <TableCell>{month(d.period)}</TableCell>
+                  <TableCell>
+                    <div className="font-medium">{d.title}</div>
+                    <div className="text-muted-foreground text-xs">
+                      {d.documentType} · {d.fileName}
+                      {d.reference && ` · ${d.reference}`}
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-xs">{d.userId ? d.userId : "Tous"}</TableCell>
+                  <TableCell>{num(Number(d.sizeBytes) / 1024, 0)} Ko</TableCell>
+                  <TableCell>{d.published ? "Oui" : "Non"}</TableCell>
+                  <TableCell className="space-x-1 text-right">
+                    <ActionButton
+                      label="Modifier"
+                      title="Document"
+                      action="update_document"
+                      fields={DOCUMENT_EDIT_FIELDS}
+                      initial={{ title: d.title, reference: d.reference, published: d.published }}
+                      fixed={{ id: d.id }}
+                      variant="ghost"
+                    />
+                    <ActionButton
+                      label="Supprimer"
+                      title="Supprimer"
+                      action="delete_document"
+                      fields={[]}
+                      fixed={{ id: d.id }}
+                      variant="ghost"
+                      confirm={`Supprimer « ${d.title} » ?`}
+                    />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Loading>
+      </Section>
+
+      <Section title="Demandes des souscripteurs">
+        <Loading loading={requests.isLoading} error={requests.error}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead>Souscripteur</TableHead>
+                <TableHead>Demande</TableHead>
+                <TableHead>Statut</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(requests.data ?? []).length === 0 && <Empty cols={5} />}
+              {(requests.data ?? []).map((r) => (
+                <TableRow key={r.id}>
+                  <TableCell>{day(r.created_at)}</TableCell>
+                  <TableCell>
+                    <div className="font-medium">{r.name}</div>
+                    <div className="text-muted-foreground text-xs">{r.email}</div>
+                  </TableCell>
+                  <TableCell className="max-w-md">
+                    <div className="text-muted-foreground text-xs">{r.subject}</div>
+                    <p className="whitespace-pre-wrap">{r.message}</p>
+                    {r.response && (
+                      <p className="bg-muted mt-1 whitespace-pre-wrap rounded p-2 text-xs">
+                        {r.response}
+                      </p>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <StatusBadge value={r.status} />
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <ActionButton
+                      label="Répondre"
+                      title="Réponse au souscripteur"
+                      description="La réponse s'affiche dans le portail du souscripteur."
+                      action="respond_support_request"
+                      fields={RESPOND_FIELDS}
+                      initial={{ response: r.response, status: r.status }}
+                      fixed={{ id: r.id }}
+                      variant="ghost"
+                    />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Loading>
+      </Section>
+
+      <Section
+        title="FAQ"
+        actions={
+          <ActionButton
+            label="Ajouter une question"
+            title="Question fréquente"
+            action="upsert_faq"
+            fields={FAQ_FIELDS}
+            variant="default"
+          />
+        }
+      >
+        <Loading loading={faq.isLoading} error={faq.error}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Ordre</TableHead>
+                <TableHead>Question</TableHead>
+                <TableHead>Publiée</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(faq.data ?? []).length === 0 && <Empty cols={4} />}
+              {(faq.data ?? []).map((q) => (
+                <TableRow key={q.id}>
+                  <TableCell>{q.sort_order}</TableCell>
+                  <TableCell className="max-w-md">
+                    <div className="font-medium">{q.question}</div>
+                    <p className="text-muted-foreground whitespace-pre-wrap text-xs">{q.answer}</p>
+                  </TableCell>
+                  <TableCell>{q.published ? "Oui" : "Non"}</TableCell>
+                  <TableCell className="space-x-1 text-right">
+                    <ActionButton
+                      label="Modifier"
+                      title="Question fréquente"
+                      action="upsert_faq"
+                      fields={FAQ_FIELDS}
+                      initial={{
+                        question: q.question,
+                        answer: q.answer,
+                        sortOrder: q.sort_order,
+                        published: q.published,
+                      }}
+                      fixed={{ id: q.id }}
+                      variant="ghost"
+                    />
+                    <ActionButton
+                      label="Supprimer"
+                      title="Supprimer"
+                      action="delete_faq"
+                      fields={[]}
+                      fixed={{ id: q.id }}
+                      variant="ghost"
+                      confirm="Supprimer cette question ?"
+                    />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Loading>
+      </Section>
+
+      <Section title="Préférences des souscripteurs">
+        <Loading loading={preferences.isLoading} error={preferences.error}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Souscripteur</TableHead>
+                <TableHead>Langue</TableHead>
+                <TableHead>Notifications</TableHead>
+                <TableHead>Canaux</TableHead>
+                <TableHead>Documents</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(preferences.data ?? []).length === 0 && <Empty cols={5} />}
+              {(preferences.data ?? []).map((p) => (
+                <TableRow key={p.user_id}>
+                  <TableCell>
+                    <div className="font-medium">{p.name}</div>
+                    <div className="text-muted-foreground text-xs">{p.email}</div>
+                  </TableCell>
+                  <TableCell>{p.language}</TableCell>
+                  <TableCell>{p.notification_frequency}</TableCell>
+                  <TableCell>
+                    {[p.channel_email && "email", p.channel_sms && "SMS"]
+                      .filter(Boolean)
+                      .join(", ") || "—"}
+                  </TableCell>
+                  <TableCell>{p.document_delivery}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Loading>
+      </Section>
+
+      <Section title="Journal d'accès au portail" description="100 derniers événements.">
+        <Loading loading={audit.isLoading} error={audit.error}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead>Souscripteur</TableHead>
+                <TableHead>Action</TableHead>
+                <TableHead>IP</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(audit.data ?? []).length === 0 && <Empty cols={4} />}
+              {(audit.data ?? []).map((a) => (
+                <TableRow key={a.id}>
+                  <TableCell>{text(a.created_at).slice(0, 16).replace("T", " ")}</TableCell>
+                  <TableCell>{a.name}</TableCell>
+                  <TableCell>{a.action}</TableCell>
+                  <TableCell className="font-mono text-xs">{a.ip_address ?? "—"}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Loading>
+      </Section>
+    </div>
+  );
+}
+
 export function ShareholderDcaView() {
   return (
     <Tabs defaultValue="overview" className="space-y-4">
@@ -2015,6 +2418,7 @@ export function ShareholderDcaView() {
         <TabsTrigger value="pockets">Poches</TabsTrigger>
         <TabsTrigger value="forecast">Prévisionnel</TabsTrigger>
         <TabsTrigger value="settlement">Règlement</TabsTrigger>
+        <TabsTrigger value="portal">Portail</TabsTrigger>
       </TabsList>
       <TabsContent value="overview">
         <OverviewTab />
@@ -2042,6 +2446,9 @@ export function ShareholderDcaView() {
       </TabsContent>
       <TabsContent value="settlement">
         <SettlementTab />
+      </TabsContent>
+      <TabsContent value="portal">
+        <PortalTab />
       </TabsContent>
     </Tabs>
   );

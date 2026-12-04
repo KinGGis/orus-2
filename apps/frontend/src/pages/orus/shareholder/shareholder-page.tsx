@@ -8,7 +8,12 @@ import { Skeleton } from "@wealthfolio/ui/components/ui/skeleton";
 import { Icons, EmptyPlaceholder } from "@wealthfolio/ui";
 import { Suspense, useMemo } from "react";
 
-import { useShareholder, useOrusAuthWithRole, usePermissions } from "@/features/orus-integration";
+import {
+  useShareholder,
+  useOrusAuthWithRole,
+  usePermissions,
+  useMyDca,
+} from "@/features/orus-integration";
 import {
   ShareholderOverviewView,
   ShareholderAdminOverviewView,
@@ -18,6 +23,7 @@ import {
 } from "./views";
 import { ShareholderAdminPanel } from "./components/shareholder-admin-panel";
 import { DcaUnitsCard } from "./components/dca-units-card";
+import { DcaInvestorPortal } from "./components/dca-investor-portal";
 
 // Loading skeleton matching insights page style
 const DashboardLoader = () => (
@@ -68,6 +74,8 @@ function ShareholderUserPage() {
   const { participation, loading, error } = useShareholder();
   const { canView, loading: permissionsLoading } = usePermissions();
   const showDca = !permissionsLoading && canView("dca");
+  const { data: myDca } = useMyDca();
+  const isSubscriber = !!myDca && (myDca.subscription != null || myDca.lines.length > 0);
 
   // Define views for SwipablePage
   const views: SwipablePageView[] = useMemo(
@@ -109,9 +117,19 @@ function ShareholderUserPage() {
           </Suspense>
         ),
       },
+      ...(isSubscriber
+        ? [
+            {
+              value: "my-dca",
+              label: "Mon programme DCA",
+              icon: Icons.Wallet,
+              content: <DcaInvestorPortal />,
+            },
+          ]
+        : []),
       ...(showDca ? [dcaView] : []),
     ],
-    [participation, showDca],
+    [participation, showDca, isSubscriber],
   );
 
   if (loading) {
