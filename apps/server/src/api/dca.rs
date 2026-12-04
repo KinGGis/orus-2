@@ -8,8 +8,10 @@ use std::sync::Arc;
 
 use axum::{
     body::Bytes,
-    extract::{Path, State},
-    routing::{get, post},
+    extract::{DefaultBodyLimit, Path, State},
+    http::{header, HeaderMap, HeaderValue},
+    response::{IntoResponse, Response},
+    routing::{get, post, put},
     Extension, Json, Router,
 };
 use serde_json::{json, Map, Value};
@@ -59,6 +61,8 @@ const PERIOD: &str = "Closing month, YYYY-MM (or any date of the month)";
 const PAYMENT_STATUSES: [&str; 5] = ["expected", "cashed", "unmatched", "rejected", "refunded"];
 const SOURCE_QUALITIES: [&str; 3] = ["primary_auditable", "primary_partial", "secondary"];
 const RECEIVABLE_STATUSES: [&str; 4] = ["not_applicable", "open", "settled", "impaired"];
+const DOCUMENT_TYPES: [&str; 3] = ["nav_closing", "statement", "other"];
+const SUPPORT_STATUSES: [&str; 3] = ["open", "answered", "closed"];
 
 pub fn actions() -> Vec<DcaAction> {
     let period = || string(PERIOD);
@@ -588,6 +592,137 @@ pub fn actions() -> Vec<DcaAction> {
                 &["reason"],
             ),
         },
+        // ---- Investor portal (DFC-DCA-002 §3.1) ------------------------------
+        DcaAction {
+            name: "get_investor_portal",
+            description: "What a subscriber sees in their portal: position, payments, closings and the documents \
+                they may download.",
+            write: false,
+            schema: object(json!({ "userId": string("Shareholder id") }), &["userId"]),
+        },
+        DcaAction {
+            name: "list_documents",
+            description: "Programme documents deposited for the investor portal (without their content).",
+            write: false,
+            schema: object(
+                json!({
+                    "userId": string("Only the statements of this shareholder"),
+                    "documentType": choice(&DOCUMENT_TYPES),
+                    "period": period()
+                }),
+                &[],
+            ),
+        },
+        DcaAction {
+            name: "upload_document",
+            description: "Deposits a programme document in the investor portal: a NAV closing (arrêté) for every \
+                subscriber, or a personal statement (userId). Content in base64, 5 MB max; subscribers download it \
+                only with a valid certification, and every download is audited.",
+            write: true,
+            schema: object(
+                json!({
+                    "documentType": choice(&DOCUMENT_TYPES),
+                    "fileName": string("File name, e.g. DFC-NAV-DCA-2026-001.pdf"),
+                    "contentBase64": string("File content in base64 (a data: URL is accepted)"),
+                    "mimeType": string("Default application/pdf"),
+                    "period": period(),
+                    "userId": string("Shareholder id, for a personal statement"),
+                    "title": string("Title shown to the investor (default: file name)"),
+                    "reference": string("Document reference, e.g. DFC-NAV-DCA-2026-001"),
+                    "published": json!({ "type": "boolean", "description": "Visible in the portal (default true)" })
+                }),
+                &["documentType", "fileName", "contentBase64"],
+            ),
+        },
+        DcaAction {
+            name: "update_document",
+            description: "Renames, re-references, publishes or withdraws a portal document.",
+            write: true,
+            schema: object(
+                json!({
+                    "id": string("Document id"),
+                    "title": string("Title"),
+                    "reference": string("Reference"),
+                    "published": json!({ "type": "boolean", "description": "Visible in the portal" })
+                }),
+                &["id"],
+            ),
+        },
+        DcaAction {
+            name: "delete_document",
+            description: "Deletes a portal document.",
+            write: true,
+            schema: object(json!({ "id": string("Document id") }), &["id"]),
+        },
+        DcaAction {
+            name: "list_faq",
+            description: "FAQ entries of the investor portal.",
+            write: false,
+            schema: object(json!({}), &[]),
+        },
+        DcaAction {
+            name: "upsert_faq",
+            description: "Creates (without id) or updates an FAQ entry of the investor portal.",
+            write: true,
+            schema: object(
+                json!({
+                    "id": string("Entry id, to update"),
+                    "question": string("Question"),
+                    "answer": string("Answer"),
+                    "sortOrder": json!({ "type": "integer", "description": "Display order" }),
+                    "published": json!({ "type": "boolean", "description": "Visible in the portal (default true)" })
+                }),
+                &[],
+            ),
+        },
+        DcaAction {
+            name: "delete_faq",
+            description: "Deletes an FAQ entry.",
+            write: true,
+            schema: object(json!({ "id": string("Entry id") }), &["id"]),
+        },
+        DcaAction {
+            name: "list_support_requests",
+            description: "Support requests sent by subscribers from the portal.",
+            write: false,
+            schema: object(
+                json!({ "status": choice(&SUPPORT_STATUSES), "userId": string("Shareholder id") }),
+                &[],
+            ),
+        },
+        DcaAction {
+            name: "respond_support_request",
+            description: "Answers a support request (shown to the subscriber in the portal) or changes its status.",
+            write: true,
+            schema: object(
+                json!({
+                    "id": string("Request id"),
+                    "response": string("Answer to the subscriber"),
+                    "status": choice(&SUPPORT_STATUSES)
+                }),
+                &["id"],
+            ),
+        },
+        DcaAction {
+            name: "list_investor_preferences",
+            description: "Communication preferences of the subscribers (language, frequency, channels, delivery).",
+            write: false,
+            schema: object(json!({ "userId": string("Shareholder id") }), &[]),
+        },
+        DcaAction {
+            name: "list_portal_audit",
+            description: "Audit trail of the investor portal: dashboard views, downloads, preference changes, \
+                support requests.",
+            write: false,
+            schema: object(
+                json!({
+                    "userId": string("Shareholder id"),
+                    "action": choice(&["view_dashboard", "download_document", "change_prefs", "contact_support"]),
+                    "limit": json!({ "type": "integer", "description": "Max entries (default 200, max 1000)" })
+                }),
+                &[],
+            ),
+        },
     ]
 }
 
@@ -644,6 +779,18 @@ fn dispatch(
         "record_settlement_fill" => repo.record_settlement_fill(args),
         "confirm_settlement_item" => repo.confirm_settlement_item(args, actor),
         "cancel_settlement" => repo.cancel_settlement(args, actor),
+        "get_investor_portal" => repo.preview_investor_portal(args),
+        "list_documents" => repo.list_documents(args),
+        "upload_document" => repo.upload_document(args, actor),
+        "update_document" => repo.update_document(args),
+        "delete_document" => repo.delete_document(args),
+        "list_faq" => repo.list_faq(),
+        "upsert_faq" => repo.upsert_faq(args),
+        "delete_faq" => repo.delete_faq(args),
+        "list_support_requests" => repo.list_support_requests(args),
+        "respond_support_request" => repo.respond_support_request(args, actor),
+        "list_investor_preferences" => repo.list_investor_preferences(args),
+        "list_portal_audit" => repo.list_portal_audit(args),
         other => Err(wealthfolio_core::Error::Unexpected(format!(
             "Unknown DCA action {other}"
         ))),
@@ -671,11 +818,20 @@ pub async fn run_action(
         .map_err(ApiError::from)
 }
 
+/// Documents are uploaded in base64 (up to 5 MB once decoded).
+pub const MAX_ACTION_BODY_BYTES: usize = 10 * 1024 * 1024;
+
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/dca/actions", get(list_actions))
-        .route("/dca/actions/{name}", post(post_action))
+        .route(
+            "/dca/actions/{name}",
+            post(post_action).layer(DefaultBodyLimit::max(MAX_ACTION_BODY_BYTES)),
+        )
         .route("/dca/me", get(get_me))
+        .route("/dca/me/documents/{id}", get(get_my_document))
+        .route("/dca/me/preferences", put(put_my_preferences))
+        .route("/dca/me/support", post(post_my_support_request))
 }
 
 /// Resource of the admin permission matrix (`role_permissions`) gating the programme.
@@ -750,22 +906,110 @@ async fn post_action(
     run_action(&state, &name, args, &actor).await.map(Json)
 }
 
-/// Investor portal: the signed-in subscriber's own DCA position, whatever their role.
-async fn get_me(
-    State(state): State<Arc<AppState>>,
+/// Client address as forwarded by the hosting proxy, for the portal audit.
+fn client_ip(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Runs an investor-portal operation for the signed-in subscriber, whatever
+/// their role: it only ever reads or writes their own data.
+async fn for_investor<T: Send + 'static>(
+    state: &AppState,
     user: Option<Extension<SessionUser>>,
-) -> ApiResult<Json<Value>> {
+    headers: &HeaderMap,
+    f: impl FnOnce(&DcaRepository, &str, Option<&str>) -> wealthfolio_core::Result<T> + Send + 'static,
+) -> ApiResult<T> {
     let user_id = user
         .and_then(|Extension(u)| u.user_id)
         .ok_or_else(|| ApiError::Forbidden("No Orus user in this session".to_string()))?;
     let repo = state.dca_repository.clone().ok_or_else(|| {
         ApiError::NotImplemented("The DCA module requires the PostgreSQL storage".to_string())
     })?;
-    tokio::task::spawn_blocking(move || repo.get_investor_view(&user_id))
+    let ip = client_ip(headers);
+    tokio::task::spawn_blocking(move || f(&repo, &user_id, ip.as_deref()))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
-        .map(Json)
         .map_err(ApiError::from)
+}
+
+/// Investor portal dashboard (DFC-DCA-002 §3.1.2).
+async fn get_me(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<SessionUser>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Value>> {
+    for_investor(&state, user, &headers, |repo, user_id, ip| {
+        repo.get_investor_portal(user_id, ip)
+    })
+    .await
+    .map(Json)
+}
+
+async fn get_my_document(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<SessionUser>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let file = for_investor(&state, user, &headers, move |repo, user_id, ip| {
+        repo.get_investor_document(user_id, &id, ip)
+    })
+    .await?;
+    let file_name: String = file
+        .file_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let content_type = HeaderValue::from_str(&file.mime_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{file_name}\""))
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        file.content,
+    )
+        .into_response())
+}
+
+async fn put_my_preferences(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<SessionUser>>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    for_investor(&state, user, &headers, move |repo, user_id, ip| {
+        repo.update_investor_preferences(user_id, &args, ip)
+    })
+    .await
+    .map(Json)
+}
+
+async fn post_my_support_request(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<SessionUser>>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    for_investor(&state, user, &headers, move |repo, user_id, ip| {
+        repo.create_support_request(user_id, &args, ip)
+    })
+    .await
+    .map(Json)
 }
 
 #[cfg(test)]

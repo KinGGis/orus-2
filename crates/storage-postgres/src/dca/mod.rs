@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 use crate::db::{get_connection, DbPool};
 
 mod planning;
+mod portal;
+pub use portal::DcaDocumentFile;
 use wealthfolio_core::dca::{
     classify_payment, compute_closing, evaluate_alerts, first_of_month, month_end, previous_month,
     AlertParams, AlertSnapshot, ClosingFacts, ClosingInput, ClosingMethod, CutoffGroup, FlowFacts,

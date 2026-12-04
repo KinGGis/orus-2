@@ -55,7 +55,10 @@ pub fn router() -> Router<Arc<AppState>> {
             "/mcp",
             axum::routing::post(handle_mcp)
                 .get(method_not_allowed)
-                .delete(method_not_allowed),
+                .delete(method_not_allowed)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    super::dca::MAX_ACTION_BODY_BYTES,
+                )),
         )
         .merge(super::mcp_oauth::public_router())
 }

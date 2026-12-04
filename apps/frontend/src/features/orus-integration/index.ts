@@ -231,5 +231,13 @@ export {
 } from "./admin-hooks";
 
 // DCA programme
-export { dcaAction, useDcaQuery, useDcaMutation, useMyDcaUnits } from "./dca-hooks";
-export type { DcaArgs, MyDcaUnits } from "./dca-hooks";
+export {
+  dcaAction,
+  useDcaQuery,
+  useDcaMutation,
+  useMyDca,
+  useUpdateMyDcaPreferences,
+  useSendDcaSupportRequest,
+  downloadMyDcaDocument,
+} from "./dca-hooks";
+export type { DcaArgs, MyDca, MyDcaDocument, MyDcaPreferences } from "./dca-hooks";
