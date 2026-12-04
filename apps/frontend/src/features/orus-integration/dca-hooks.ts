@@ -1,10 +1,9 @@
 /**
  * DCA programme of the shareholders module.
  * Admin operations go through the server action registry (also exposed to AI
- * agents as dca_* MCP tools); investors read their own units through Supabase RLS.
+ * agents as dca_* MCP tools); investors read their own position through /dca/me.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { orusSupabase } from "./supabase-client";
 
 const API = "/api/v1/dca/actions";
 
@@ -54,7 +53,7 @@ export interface MyDcaUnits {
   lines: {
     period: string;
     units: number;
-    amount_gbp: number | null;
+    amountGbp: number | null;
     price: number | null;
     direction: string;
   }[];
@@ -65,34 +64,15 @@ export function useMyDcaUnits() {
   return useQuery({
     queryKey: ["dca", "my-units"],
     queryFn: async (): Promise<MyDcaUnits> => {
-      const {
-        data: { user },
-      } = await orusSupabase.auth.getUser();
-      if (!user) return { units: 0, invested: 0, price: null, period: null, lines: [] };
-      const [ledger, closing] = await Promise.all([
-        (orusSupabase as any)
-          .from("dca_unit_ledger")
-          .select("period, units, amount_gbp, price, direction")
-          .eq("user_id", user.id)
-          .order("period"),
-        (orusSupabase as any)
-          .from("dca_nav_monthly")
-          .select("period, share_value")
-          .eq("status", "published")
-          .order("period", { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-      ]);
-      if (ledger.error) throw ledger.error;
-      const lines = (ledger.data ?? []) as MyDcaUnits["lines"];
-      const units = lines.reduce((sum, l) => sum + Number(l.units), 0);
-      const invested = lines.reduce((sum, l) => sum + Number(l.amount_gbp ?? 0), 0);
+      const response = await fetch("/api/v1/dca/me", { credentials: "same-origin" });
+      if (!response.ok) throw new Error(`Le serveur a répondu ${response.status}.`);
+      const data = (await response.json()) as MyDcaUnits;
       return {
-        units,
-        invested,
-        price: closing.data?.share_value != null ? Number(closing.data.share_value) : null,
-        period: closing.data?.period ?? null,
-        lines,
+        units: Number(data.units),
+        invested: Number(data.invested),
+        price: data.price != null ? Number(data.price) : null,
+        period: data.period,
+        lines: data.lines,
       };
     },
   });

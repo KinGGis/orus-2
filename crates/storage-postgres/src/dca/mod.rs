@@ -1979,6 +1979,42 @@ impl DcaRepository {
         )?
         .unwrap_or(json!([])))
     }
+
+    /// Everything a subscriber may see about their own position (investor portal).
+    pub fn get_investor_view(&self, user_id: &str) -> Result<Value> {
+        let mut conn = self.conn()?;
+        let sql = format!(
+            "SELECT jsonb_build_object(
+                'subscription', (SELECT to_jsonb(s) - 'notes' FROM dca_subscriptions s
+                                 WHERE s.user_id::text = $1->>'userId' LIMIT 1),
+                'lines', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                              'period', l.period, 'direction', l.direction, 'amountGbp', l.amount_gbp,
+                              'price', l.price, 'units', l.units, 'paymentId', l.payment_id,
+                              'createdAt', l.created_at) ORDER BY l.period, l.created_at), '[]')
+                          FROM dca_unit_ledger l WHERE l.user_id::text = $1->>'userId'),
+                'units', (SELECT COALESCE(sum(units), 0) FROM dca_unit_ledger
+                          WHERE user_id::text = $1->>'userId'),
+                'invested', (SELECT COALESCE(sum(amount_gbp), 0) FROM dca_unit_ledger
+                             WHERE user_id::text = $1->>'userId'),
+                'price', {LATEST_PRICE_SQL},
+                'period', (SELECT period FROM dca_nav_monthly WHERE status = 'published'
+                           ORDER BY period DESC LIMIT 1),
+                'payments', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                                 'period', k.period, 'valueDate', k.value_date, 'amount', k.received_amount,
+                                 'currency', k.currency, 'amountGbp', k.amount_gbp, 'price', k.share_value_used,
+                                 'units', k.fractions, 'status', k.status) ORDER BY k.value_date DESC NULLS LAST), '[]')
+                             FROM dca_contributions k WHERE k.user_id::text = $1->>'userId'),
+                'closings', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                                 'period', n.period, 'closingDate', n.closing_date, 'price', n.share_value,
+                                 'returnPct', n.fund_return_pct, 'documentReference', n.document_reference)
+                                 ORDER BY n.period DESC), '[]')
+                             FROM dca_nav_monthly n WHERE n.status = 'published'),
+                'distributions', (SELECT COALESCE(jsonb_agg(to_jsonb(d) ORDER BY d.distributed_at DESC), '[]')
+                                  FROM dca_distribution_log d WHERE d.user_id::text = $1->>'userId')
+            ) AS result"
+        );
+        Ok(fetch(&mut conn, &sql, &json!({ "userId": user_id }))?.unwrap_or(Value::Null))
+    }
 }
 
 #[cfg(test)]
