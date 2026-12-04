@@ -196,9 +196,22 @@ pub fn actions() -> Vec<DcaAction> {
                     "annualCostBudgetPct": number("Annual cost budget, %"),
                     "paymentReminderDays": json!({ "type": "integer" }),
                     "lockupYears": json!({ "type": "integer" }),
-                    "conversionRatio": number("Conversion ratio"),
+                    "conversionRatio": number("Conversion ratio: shares of the destination security per unit"),
                     "conversionDate": string("YYYY-MM-DD"),
                     "endMonth": string("YYYY-MM"),
+                    "dilutionAlertThresholdPct": number("BR-33: alert when the projected dilution of current holders exceeds this %"),
+                    "destinationTicker": string("Security the units are converted into at settlement"),
+                    "g0Limits": json!({
+                        "type": "object",
+                        "description": "G0 limits checked before settlement (DFC-PARAM-001); only the keys given are changed",
+                        "properties": {
+                            "maxGrossLeverage": number("Max gross leverage, e.g. 2"),
+                            "maxGrossExposurePct": number("Max gross exposure, %"),
+                            "concentrationSoftPct": number("Concentration warning, %"),
+                            "concentrationHardPct": number("Concentration hard limit, %"),
+                            "drawdownStopPct": number("Drawdown stop, negative %")
+                        }
+                    }),
                     "status": string("Programme status"),
                     "notes": string("Notes")
                 }),
@@ -410,6 +423,171 @@ pub fn actions() -> Vec<DcaAction> {
                 &["userId", "documentType"],
             ),
         },
+        // ---- Forecast (DFC-DCA-002 §3.2.5) -----------------------------------
+        DcaAction {
+            name: "list_forecasts",
+            description: "History of the forecasts computed, with their scenarios.",
+            write: false,
+            schema: object(json!({}), &[]),
+        },
+        DcaAction {
+            name: "get_forecast",
+            description: "A stored forecast (default the latest): hypotheses, realised performance, \
+                provisional estimate and the month-by-month projection of each scenario.",
+            write: false,
+            schema: object(json!({ "id": string("Forecast id") }), &[]),
+        },
+        DcaAction {
+            name: "compute_forecast",
+            description: "Projects the programme from the latest published closing to its end month, for at least \
+                three performance scenarios: collection (active commitments with attrition, plus the pipeline \
+                weighted by probability), unit price, units created, NAV, dilution of current holders, viability \
+                of the cost budget and cash need. Hypotheses not given are taken from the previous forecast; \
+                every computation is stored. The same hypotheses within 24 h return the stored forecast unless force.",
+            write: true,
+            schema: object(
+                json!({
+                    "scenarios": json!({
+                        "type": "array",
+                        "minItems": 3,
+                        "description": "e.g. haut +2, central +0.4, bas -1 (% per month)",
+                        "items": object(
+                            json!({ "name": string("Scenario name"), "monthlyReturnPct": number("Monthly return, %") }),
+                            &["name", "monthlyReturnPct"],
+                        )
+                    }),
+                    "annualAttritionPct": number("Share of the commitments lost per year, %"),
+                    "pipelineProbabilities": json!({
+                        "type": "object",
+                        "description": "Conversion probability (%) of each prospect or certified subscriber, keyed by userId or name",
+                        "additionalProperties": { "type": "number" }
+                    }),
+                    "pipelineProbabilityPct": number("Default conversion probability of the pipeline, %"),
+                    "pipeline": json!({
+                        "type": "array",
+                        "description": "Extra prospects not yet in Orus",
+                        "items": object(
+                            json!({
+                                "label": string("Prospect"),
+                                "monthlyAmountGbp": number("Monthly amount, GBP"),
+                                "probabilityPct": number("Conversion probability, %"),
+                                "startMonth": string("YYYY-MM-01"),
+                                "endMonth": string("YYYY-MM-01")
+                            }),
+                            &["label", "monthlyAmountGbp", "probabilityPct"],
+                        )
+                    }),
+                    "monthlyFixedChargesGbp": number("Fixed charges per month, GBP (default: average of the last 12 months)"),
+                    "cashGbp": number("Starting cash, GBP (default: latest treasury valuation)"),
+                    "minCashGbp": number("Minimum cash reserve, GBP"),
+                    "dilutionAlertPct": number("Dilution alert threshold, % (default: programme parameter)"),
+                    "horizonMonths": json!({ "type": "integer", "description": "Months projected (default: to the programme end month)" }),
+                    "force": json!({ "type": "boolean", "description": "Recompute even if an identical forecast is less than 24 h old" })
+                }),
+                &[],
+            ),
+        },
+        // ---- Settlement (DFC-DCA-002 §3.2.6) ---------------------------------
+        DcaAction {
+            name: "list_settlements",
+            description: "Settlement batches (conversion of the units into the destination security).",
+            write: false,
+            schema: object(json!({}), &[]),
+        },
+        DcaAction {
+            name: "get_settlement",
+            description: "A settlement batch (default the current one) with its order lines, limit checks and cash need.",
+            write: false,
+            schema: object(json!({ "batchId": string("Batch id") }), &[]),
+        },
+        DcaAction {
+            name: "get_settlement_orders",
+            description: "Broker order file (CSV) of an approved settlement batch.",
+            write: false,
+            schema: object(json!({ "batchId": string("Batch id") }), &[]),
+        },
+        DcaAction {
+            name: "plan_settlement",
+            description: "Plans (or refreshes the planned) settlement: one line per holder of the register valued at \
+                the latest published price, order sizes from the conversion ratio or the execution price, and the \
+                cash need (alert above 50% of the NAV).",
+            write: true,
+            schema: object(
+                json!({
+                    "batchName": string("Batch name"),
+                    "conversionDate": string("YYYY-MM-DD (default: programme conversion date)"),
+                    "ticker": string("Destination security (default: programme destinationTicker)"),
+                    "pricePerUnitGbp": number("Unit price used (default: latest published)"),
+                    "executionPriceGbp": number("Expected price of the destination security, GBP"),
+                    "conversionRatio": number("Shares per unit (default: programme parameter)"),
+                    "cashAvailableGbp": number("Cash available, GBP (default: latest treasury valuation)"),
+                    "notes": string("Notes")
+                }),
+                &[],
+            ),
+        },
+        DcaAction {
+            name: "check_settlement_limits",
+            description: "Checks the five G0 limits after creation of the position (leverage, exposure, concentration, \
+                drawdown, cost budget). A breached or missing metric blocks the approval (LIMIT_VIOLATED).",
+            write: true,
+            schema: object(
+                json!({
+                    "batchId": string("Batch id (default: current)"),
+                    "grossLeverage": number("Gross leverage after creation"),
+                    "grossExposurePct": number("Gross exposure after creation, %"),
+                    "maxConcentrationPct": number("Largest position after creation, % of NAV"),
+                    "drawdownPct": number("Current drawdown, % (negative)"),
+                    "costRatioPct": number("Annual costs over NAV, % (default: last 12 months)")
+                }),
+                &[],
+            ),
+        },
+        DcaAction {
+            name: "approve_settlement",
+            description: "CIO approval of the planned settlement; needs the limits checked without breach and every unit attributed.",
+            write: true,
+            schema: object(json!({ "batchId": string("Batch id (default: current)") }), &[]),
+        },
+        DcaAction {
+            name: "start_settlement_execution",
+            description: "Marks the approved settlement as being executed at the broker.",
+            write: true,
+            schema: object(json!({ "batchId": string("Batch id (default: current)") }), &[]),
+        },
+        DcaAction {
+            name: "record_settlement_fill",
+            description: "Records the broker execution of one order line.",
+            write: true,
+            schema: object(
+                json!({
+                    "itemId": string("Order line id"),
+                    "orderStatus": choice(&["FILLED", "PARTIAL", "REJECTED"]),
+                    "orderId": string("Broker order id"),
+                    "fillPrice": number("Fill price"),
+                    "fillQuantity": number("Quantity filled"),
+                    "commissionGbp": number("Commission, GBP"),
+                    "filledAt": string("Execution time, ISO 8601 (default now)"),
+                    "notes": string("Notes")
+                }),
+                &["itemId", "orderStatus"],
+            ),
+        },
+        DcaAction {
+            name: "confirm_settlement_item",
+            description: "Confirms a FILLED order line; the batch completes when every line is confirmed.",
+            write: true,
+            schema: object(json!({ "itemId": string("Order line id") }), &["itemId"]),
+        },
+        DcaAction {
+            name: "cancel_settlement",
+            description: "Cancels (reverses) a settlement batch that is not completed.",
+            write: true,
+            schema: object(
+                json!({ "batchId": string("Batch id (default: current)"), "reason": string("Reason") }),
+                &["reason"],
+            ),
+        },
     ]
 }
 
@@ -453,6 +631,19 @@ fn dispatch(
         "attribute_units" => repo.attribute_units(args),
         "reverse_unit_entry" => repo.reverse_unit_entry(args, actor),
         "log_distribution" => repo.log_distribution(args, actor),
+        "list_forecasts" => repo.list_forecasts(),
+        "get_forecast" => repo.get_forecast(args),
+        "compute_forecast" => repo.compute_forecast(args, actor),
+        "list_settlements" => repo.list_settlements(),
+        "get_settlement" => repo.get_settlement(args),
+        "get_settlement_orders" => repo.get_settlement_orders(args),
+        "plan_settlement" => repo.plan_settlement(args, actor),
+        "check_settlement_limits" => repo.check_settlement_limits(args, actor),
+        "approve_settlement" => repo.approve_settlement(args, actor),
+        "start_settlement_execution" => repo.start_settlement_execution(args),
+        "record_settlement_fill" => repo.record_settlement_fill(args),
+        "confirm_settlement_item" => repo.confirm_settlement_item(args, actor),
+        "cancel_settlement" => repo.cancel_settlement(args, actor),
         other => Err(wealthfolio_core::Error::Unexpected(format!(
             "Unknown DCA action {other}"
         ))),
@@ -487,23 +678,45 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/dca/me", get(get_me))
 }
 
-/// Roles allowed to run the DCA programme (spec DFC-DCA-002 admin interface).
-const MANAGER_ROLES: [&str; 2] = ["superadmin", "admin"];
+/// Resource of the admin permission matrix (`role_permissions`) gating the programme.
+const PERMISSION_RESOURCE: &str = "dca";
 
-/// Returns the audit actor of a DCA manager, or 403 for other users. Servers
-/// without Orus authentication (local/password mode) have a single operator.
-fn require_manager(state: &AppState, user: Option<&SessionUser>) -> ApiResult<String> {
+/// Returns the audit actor when the user's role holds the "dca" permission of
+/// the admin permission matrix: `view` for reads, `edit` for writes. The
+/// superadmin always may. Servers without Orus authentication (local/password
+/// mode) have a single operator.
+async fn authorize(state: &AppState, user: Option<&SessionUser>, write: bool) -> ApiResult<String> {
     if state.orus_auth.is_none() {
         return Ok(UI_ACTOR.to_string());
     }
-    match user {
-        Some(user) if user.has_role(&MANAGER_ROLES) => Ok(user
-            .user_id
-            .as_ref()
-            .map_or_else(|| UI_ACTOR.to_string(), |id| format!("user:{id}"))),
-        _ => Err(ApiError::Forbidden(
-            "The DCA programme is reserved to administrators".to_string(),
-        )),
+    let permission = if write { "edit" } else { "view" };
+    let denied = || {
+        ApiError::Forbidden(format!(
+            "Your role has no '{permission}' permission on the DCA programme"
+        ))
+    };
+    let user = user.ok_or_else(denied)?;
+    let actor = user
+        .user_id
+        .as_ref()
+        .map_or_else(|| UI_ACTOR.to_string(), |id| format!("user:{id}"));
+    if user.has_role(&["superadmin"]) {
+        return Ok(actor);
+    }
+    let role = user.role.clone().ok_or_else(denied)?;
+    let repo = state.dca_repository.clone().ok_or_else(|| {
+        ApiError::NotImplemented("The DCA module requires the PostgreSQL storage".to_string())
+    })?;
+    let allowed = tokio::task::spawn_blocking(move || {
+        repo.has_permission(&role, PERMISSION_RESOURCE, permission)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(ApiError::from)?;
+    if allowed {
+        Ok(actor)
+    } else {
+        Err(denied())
     }
 }
 
@@ -511,7 +724,7 @@ async fn list_actions(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<SessionUser>>,
 ) -> ApiResult<Json<Value>> {
-    require_manager(&state, user.as_deref())?;
+    authorize(&state, user.as_deref(), false).await?;
     Ok(Json(Value::Array(
         actions()
             .into_iter()
@@ -526,7 +739,8 @@ async fn post_action(
     Path(name): Path<String>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
-    let actor = require_manager(&state, user.as_deref())?;
+    let write = find_action(&name).ok_or(ApiError::NotFound)?.write;
+    let actor = authorize(&state, user.as_deref(), write).await?;
     let args = if body.is_empty() {
         Value::Null
     } else {

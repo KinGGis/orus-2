@@ -8,7 +8,7 @@ import { Skeleton } from "@wealthfolio/ui/components/ui/skeleton";
 import { Icons, EmptyPlaceholder } from "@wealthfolio/ui";
 import { Suspense, useMemo } from "react";
 
-import { useShareholder, useOrusAuthWithRole } from "@/features/orus-integration";
+import { useShareholder, useOrusAuthWithRole, usePermissions } from "@/features/orus-integration";
 import {
   ShareholderOverviewView,
   ShareholderAdminOverviewView,
@@ -51,9 +51,23 @@ function NoParticipationState() {
   );
 }
 
+// DCA programme tab, shown to roles holding the "dca" view permission (admin permission matrix)
+const dcaView: SwipablePageView = {
+  value: "dca",
+  label: "Programme DCA",
+  icon: Icons.TrendingUp,
+  content: (
+    <Suspense fallback={<DashboardLoader />}>
+      <ShareholderDcaView />
+    </Suspense>
+  ),
+};
+
 // User Shareholder Page
 function ShareholderUserPage() {
   const { participation, loading, error } = useShareholder();
+  const { canView, loading: permissionsLoading } = usePermissions();
+  const showDca = !permissionsLoading && canView("dca");
 
   // Define views for SwipablePage
   const views: SwipablePageView[] = useMemo(
@@ -95,8 +109,9 @@ function ShareholderUserPage() {
           </Suspense>
         ),
       },
+      ...(showDca ? [dcaView] : []),
     ],
-    [participation],
+    [participation, showDca],
   );
 
   if (loading) {
@@ -125,6 +140,8 @@ function ShareholderUserPage() {
 // Admin Shareholder Page (includes admin panel)
 function ShareholderAdminPage() {
   const { loading } = useShareholder();
+  const { canView, loading: permissionsLoading } = usePermissions();
+  const showDca = !permissionsLoading && canView("dca");
 
   const views: SwipablePageView[] = useMemo(
     () => [
@@ -158,16 +175,7 @@ function ShareholderAdminPage() {
           </Suspense>
         ),
       },
-      {
-        value: "dca",
-        label: "Programme DCA",
-        icon: Icons.TrendingUp,
-        content: (
-          <Suspense fallback={<DashboardLoader />}>
-            <ShareholderDcaView />
-          </Suspense>
-        ),
-      },
+      ...(showDca ? [dcaView] : []),
       {
         value: "admin",
         label: "Administration",
@@ -179,7 +187,7 @@ function ShareholderAdminPage() {
         ),
       },
     ],
-    [],
+    [showDca],
   );
 
   if (loading) {
