@@ -10,12 +10,13 @@ use axum::{
     body::Bytes,
     extract::{Path, State},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde_json::{json, Map, Value};
 use wealthfolio_storage_postgres::dca::DcaRepository;
 
 use crate::{
+    auth::SessionUser,
     error::{ApiError, ApiResult},
     main_lib::AppState,
 };
@@ -483,29 +484,74 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/dca/actions", get(list_actions))
         .route("/dca/actions/{name}", post(post_action))
+        .route("/dca/me", get(get_me))
 }
 
-async fn list_actions() -> Json<Value> {
-    Json(Value::Array(
+/// Roles allowed to run the DCA programme (spec DFC-DCA-002 admin interface).
+const MANAGER_ROLES: [&str; 2] = ["superadmin", "admin"];
+
+/// Returns the audit actor of a DCA manager, or 403 for other users. Servers
+/// without Orus authentication (local/password mode) have a single operator.
+fn require_manager(state: &AppState, user: Option<&SessionUser>) -> ApiResult<String> {
+    if state.orus_auth.is_none() {
+        return Ok(UI_ACTOR.to_string());
+    }
+    match user {
+        Some(user) if user.has_role(&MANAGER_ROLES) => Ok(user
+            .user_id
+            .as_ref()
+            .map_or_else(|| UI_ACTOR.to_string(), |id| format!("user:{id}"))),
+        _ => Err(ApiError::Forbidden(
+            "The DCA programme is reserved to administrators".to_string(),
+        )),
+    }
+}
+
+async fn list_actions(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<SessionUser>>,
+) -> ApiResult<Json<Value>> {
+    require_manager(&state, user.as_deref())?;
+    Ok(Json(Value::Array(
         actions()
             .into_iter()
             .map(|a| json!({ "name": a.name, "description": a.description, "write": a.write, "inputSchema": a.schema }))
             .collect(),
-    ))
+    )))
 }
 
 async fn post_action(
     State(state): State<Arc<AppState>>,
+    user: Option<Extension<SessionUser>>,
     Path(name): Path<String>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
+    let actor = require_manager(&state, user.as_deref())?;
     let args = if body.is_empty() {
         Value::Null
     } else {
         serde_json::from_slice(&body)
             .map_err(|e| ApiError::BadRequest(format!("Invalid JSON body: {e}")))?
     };
-    run_action(&state, &name, args, UI_ACTOR).await.map(Json)
+    run_action(&state, &name, args, &actor).await.map(Json)
+}
+
+/// Investor portal: the signed-in subscriber's own DCA position, whatever their role.
+async fn get_me(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<SessionUser>>,
+) -> ApiResult<Json<Value>> {
+    let user_id = user
+        .and_then(|Extension(u)| u.user_id)
+        .ok_or_else(|| ApiError::Forbidden("No Orus user in this session".to_string()))?;
+    let repo = state.dca_repository.clone().ok_or_else(|| {
+        ApiError::NotImplemented("The DCA module requires the PostgreSQL storage".to_string())
+    })?;
+    tokio::task::spawn_blocking(move || repo.get_investor_view(&user_id))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map(Json)
+        .map_err(ApiError::from)
 }
 
 #[cfg(test)]
