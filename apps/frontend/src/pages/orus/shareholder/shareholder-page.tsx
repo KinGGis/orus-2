@@ -14,8 +14,10 @@ import {
   ShareholderAdminOverviewView,
   ShareholderDocumentsView,
   ShareholderProfileView,
+  ShareholderDcaView,
 } from "./views";
 import { ShareholderAdminPanel } from "./components/shareholder-admin-panel";
+import { DcaUnitsCard } from "./components/dca-units-card";
 
 // Loading skeleton matching insights page style
 const DashboardLoader = () => (
@@ -62,7 +64,14 @@ function ShareholderUserPage() {
         icon: Icons.PieChart,
         content: (
           <Suspense fallback={<DashboardLoader />}>
-            {!participation ? <NoParticipationState /> : <ShareholderOverviewView />}
+            {!participation ? (
+              <div className="space-y-4">
+                <DcaUnitsCard />
+                <NoParticipationState />
+              </div>
+            ) : (
+              <ShareholderOverviewView />
+            )}
           </Suspense>
         ),
       },
@@ -146,6 +155,16 @@ function ShareholderAdminPage() {
         content: (
           <Suspense fallback={<DashboardLoader />}>
             <ShareholderProfileView />
+          </Suspense>
+        ),
+      },
+      {
+        value: "dca",
+        label: "Programme DCA",
+        icon: Icons.TrendingUp,
+        content: (
+          <Suspense fallback={<DashboardLoader />}>
+            <ShareholderDcaView />
           </Suspense>
         ),
       },

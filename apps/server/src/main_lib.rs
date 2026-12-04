@@ -124,6 +124,8 @@ pub struct AppState {
         Option<Arc<dyn wealthfolio_core::private_debt::RateFixingRepositoryTrait>>,
     /// API keys and call journal of the MCP endpoint (Postgres only).
     pub mcp_key_repository: Option<Arc<wealthfolio_storage_postgres::mcp::McpKeyRepository>>,
+    /// DCA programme of the shareholders module (Postgres only).
+    pub dca_repository: Option<Arc<wealthfolio_storage_postgres::dca::DcaRepository>>,
     /// Services the AI tools read through, shared with the MCP endpoint.
     pub ai_environment: Arc<ServerAiEnvironment>,
     // DFC-specific repositories
@@ -265,6 +267,9 @@ pub async fn build_state(config: &Config) -> anyhow::Result<Arc<AppState>> {
             ));
         let mcp_key_repository = Arc::new(
             wealthfolio_storage_postgres::mcp::McpKeyRepository::new(pool.clone()),
+        );
+        let dca_repository = Arc::new(
+            wealthfolio_storage_postgres::dca::DcaRepository::new(pool.clone()),
         );
         let platform_repository = Arc::new(
             wealthfolio_storage_postgres::sync::PlatformRepository::new(pool.clone()),
@@ -558,6 +563,7 @@ pub async fn build_state(config: &Config) -> anyhow::Result<Arc<AppState>> {
             debt_schedule_repository: Some(debt_schedule_repository),
             rate_fixing_repository: Some(rate_fixing_repository),
             mcp_key_repository: Some(mcp_key_repository),
+            dca_repository: Some(dca_repository),
             ai_environment,
             user_repository,
             revolut_repository,
@@ -954,6 +960,7 @@ pub async fn build_state(config: &Config) -> anyhow::Result<Arc<AppState>> {
         debt_schedule_repository: None,
         rate_fixing_repository: None,
         mcp_key_repository: None,
+        dca_repository: None,
         ai_environment,
         user_repository,
         revolut_repository,

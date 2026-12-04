@@ -229,3 +229,7 @@ export {
   getRoleLabel,
   getRoleBadgeVariant,
 } from "./admin-hooks";
+
+// DCA programme
+export { dcaAction, useDcaQuery, useDcaMutation, useMyDcaUnits } from "./dca-hooks";
+export type { DcaArgs, MyDcaUnits } from "./dca-hooks";

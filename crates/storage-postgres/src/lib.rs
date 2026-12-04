@@ -26,6 +26,7 @@ pub mod activities;
 pub mod ai_chat;
 pub mod assets;
 pub mod db;
+pub mod dca;
 pub mod errors;
 pub mod fx;
 pub mod goals;

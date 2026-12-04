@@ -15,6 +15,7 @@ import { useShareholder, DOCUMENT_TYPES } from "@/features/orus-integration";
 import type { OrusShareholderDocumentRequest } from "@/features/orus-integration";
 import { PerformanceCard } from "../components/performance-card";
 import { CapitalDistributionChart } from "../components/capital-distribution-chart";
+import { DcaUnitsCard } from "../components/dca-units-card";
 
 type DocumentType = (typeof DOCUMENT_TYPES)[number];
 
@@ -190,6 +191,8 @@ export function ShareholderOverviewView() {
         currency={participation?.currency || "EUR"}
         isLoading={loading}
       />
+
+      <DcaUnitsCard />
 
       {/* Row 2: 4 stat cards - Like Currency, Accounts, Classes, Regions */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">

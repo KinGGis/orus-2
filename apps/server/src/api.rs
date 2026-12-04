@@ -27,6 +27,7 @@ mod alternative_assets;
 mod assets;
 #[cfg(any(feature = "connect-sync", feature = "device-sync"))]
 pub mod connect;
+mod dca;
 #[cfg(feature = "device-sync")]
 mod device_sync;
 #[cfg(feature = "device-sync")]
@@ -118,6 +119,7 @@ pub fn app_router(state: Arc<AppState>, config: &Config) -> Router {
         .merge(health::router())
         // DFC-specific routes
         .merge(users::router())
+        .merge(dca::router())
         .merge(revolut::router())
         .merge(snaptrade::router());
 
