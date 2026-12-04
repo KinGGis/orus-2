@@ -15,6 +15,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::db::{get_connection, DbPool};
+
+mod planning;
 use wealthfolio_core::dca::{
     classify_payment, compute_closing, evaluate_alerts, first_of_month, month_end, previous_month,
     AlertParams, AlertSnapshot, ClosingFacts, ClosingInput, ClosingMethod, CutoffGroup, FlowFacts,
@@ -851,6 +853,25 @@ impl DcaRepository {
                 return Err(invalid("cutoffDay must be between 1 and 28"));
             }
         }
+        if let Some(limits) = args.get("g0Limits").filter(|v| !v.is_null()) {
+            const KEYS: [&str; 5] = [
+                "maxGrossLeverage",
+                "maxGrossExposurePct",
+                "concentrationSoftPct",
+                "concentrationHardPct",
+                "drawdownStopPct",
+            ];
+            let valid = limits.as_object().is_some_and(|m| {
+                m.iter()
+                    .all(|(k, v)| KEYS.contains(&k.as_str()) && v.is_number())
+            });
+            if !valid {
+                return Err(invalid(format!(
+                    "g0Limits must be an object of numbers among: {}",
+                    KEYS.join(", ")
+                )));
+            }
+        }
         let mut conn = self.conn()?;
         let sql = "UPDATE dca_program SET
                 cutoff_day = COALESCE(($1->>'cutoffDay')::int, cutoff_day),
@@ -866,6 +887,11 @@ impl DcaRepository {
                 payment_reminder_days = COALESCE(($1->>'paymentReminderDays')::int, payment_reminder_days),
                 lockup_years = COALESCE(($1->>'lockupYears')::int, lockup_years),
                 conversion_ratio = COALESCE(($1->>'conversionRatio')::numeric, conversion_ratio),
+                dilution_alert_threshold_pct = COALESCE(($1->>'dilutionAlertThresholdPct')::numeric,
+                    dilution_alert_threshold_pct),
+                destination_ticker = COALESCE($1->>'destinationTicker', destination_ticker),
+                g0_limits = CASE WHEN jsonb_typeof($1->'g0Limits') = 'object'
+                    THEN g0_limits || ($1->'g0Limits') ELSE g0_limits END,
                 conversion_date = COALESCE(($1->>'conversionDate')::date, conversion_date),
                 end_month = COALESCE(($1->>'endMonth')::date, end_month),
                 status = COALESCE($1->>'status', status),

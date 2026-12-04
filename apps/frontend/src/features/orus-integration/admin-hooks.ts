@@ -822,6 +822,7 @@ export const PERMISSION_RESOURCES = [
   { resource: "debt", label: "Debt Management", actions: ["view", "create", "edit", "delete"] },
   { resource: "private_equity", label: "Private Equity", actions: ["view", "create", "edit", "delete"] },
   { resource: "risk_journal", label: "Risk & Journal", actions: ["view", "create", "edit"] },
+  { resource: "dca", label: "Programme DCA", actions: ["view", "edit"] },
   { resource: "reports", label: "Rapports", actions: ["view", "generate", "share"] },
   { resource: "settings", label: "Paramètres", actions: ["view", "edit"] },
 ];

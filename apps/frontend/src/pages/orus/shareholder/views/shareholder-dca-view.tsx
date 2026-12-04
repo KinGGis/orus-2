@@ -42,7 +42,7 @@ import {
 } from "@wealthfolio/ui/components/ui/select";
 import { useToast } from "@wealthfolio/ui/components/ui/use-toast";
 
-import { useDcaMutation, useDcaQuery, type DcaArgs } from "@/features/orus-integration";
+import { dcaAction, useDcaMutation, useDcaQuery, type DcaArgs } from "@/features/orus-integration";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>;
@@ -89,6 +89,17 @@ const STATUS_VARIANT: Record<string, "default" | "secondary" | "destructive" | "
   blocking: "destructive",
   warning: "secondary",
   info: "outline",
+  planned: "outline",
+  approved: "secondary",
+  execution_in_progress: "secondary",
+  completed: "default",
+  reversed: "secondary",
+  ok: "default",
+  violated: "destructive",
+  missing: "destructive",
+  FILLED: "default",
+  PARTIAL: "secondary",
+  REJECTED: "destructive",
 };
 
 function StatusBadge({ value }: { value: unknown }) {
@@ -198,9 +209,17 @@ function ActionButton({
     for (const field of fields) {
       const raw = values[field.name]?.trim() ?? "";
       if (raw === "") continue;
-      if (field.type === "number") args[field.name] = Number(raw.replace(",", "."));
-      else if (field.type === "checkbox") args[field.name] = raw === "true";
-      else args[field.name] = raw;
+      const value =
+        field.type === "number"
+          ? Number(raw.replace(",", "."))
+          : field.type === "checkbox"
+            ? raw === "true"
+            : raw;
+      // "parent.child" fields are sent as a nested object.
+      const [parent, child] = field.name.split(".");
+      if (child)
+        args[parent] = { ...((args[parent] as DcaArgs | undefined) ?? {}), [child]: value };
+      else args[field.name] = value;
     }
     mutation.mutate(
       { name: action, args },
@@ -440,6 +459,8 @@ const PROGRAM_FIELDS: Field[] = [
   { name: "lockupYears", label: "Lock-up (années)", type: "number" },
   { name: "conversionRatio", label: "Ratio de conversion", type: "number" },
   { name: "conversionDate", label: "Date de conversion", type: "date" },
+  { name: "destinationTicker", label: "Titre de destination (ticker)" },
+  { name: "dilutionAlertThresholdPct", label: "Seuil d'alerte de dilution (%)", type: "number" },
   { name: "endMonth", label: "Fin du programme", type: "month" },
   { name: "status", label: "Statut" },
   { name: "notes", label: "Notes", type: "textarea" },
@@ -458,6 +479,8 @@ const PROGRAM_KEYS: Record<string, string> = {
   lockupYears: "lockup_years",
   conversionRatio: "conversion_ratio",
   conversionDate: "conversion_date",
+  destinationTicker: "destination_ticker",
+  dilutionAlertThresholdPct: "dilution_alert_threshold_pct",
   endMonth: "end_month",
   status: "status",
   notes: "notes",
@@ -1373,6 +1396,612 @@ function PocketsTab() {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Forecast (DFC-DCA-002 §3.2.5)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_SCENARIOS = [
+  { name: "haut", monthlyReturnPct: 2 },
+  { name: "central", monthlyReturnPct: 0.4 },
+  { name: "bas", monthlyReturnPct: -1 },
+];
+
+const FORECAST_FIELDS: [string, string][] = [
+  ["annualAttritionPct", "Attrition annuelle des engagements (%)"],
+  ["pipelineProbabilityPct", "Probabilité de conversion du pipeline (%)"],
+  ["monthlyFixedChargesGbp", "Charges fixes mensuelles (GBP)"],
+  ["cashGbp", "Trésorerie de départ (GBP)"],
+  ["minCashGbp", "Réserve minimale de trésorerie (GBP)"],
+  ["dilutionAlertPct", "Seuil d'alerte de dilution (%)"],
+];
+
+function ForecastForm({ hypotheses }: { hypotheses: Row | undefined }) {
+  const [open, setOpen] = useState(false);
+  const [scenarios, setScenarios] = useState<{ name: string; rate: string }[]>([]);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [force, setForce] = useState(false);
+  const mutation = useDcaMutation<Row>();
+  const { toast } = useToast();
+
+  const openDialog = () => {
+    const previous: Row[] = hypotheses?.scenarios ?? DEFAULT_SCENARIOS;
+    setScenarios(previous.map((s) => ({ name: s.name, rate: text(s.monthlyReturnPct) })));
+    setValues(
+      Object.fromEntries(
+        FORECAST_FIELDS.map(([k]) => [k, k === "cashGbp" ? "" : text(hypotheses?.[k])]),
+      ),
+    );
+    setForce(false);
+    setOpen(true);
+  };
+
+  const submit = () => {
+    const args: DcaArgs = {
+      scenarios: scenarios
+        .filter((s) => s.name.trim() && s.rate.trim())
+        .map((s) => ({ name: s.name.trim(), monthlyReturnPct: Number(s.rate.replace(",", ".")) })),
+      force,
+    };
+    for (const [k] of FORECAST_FIELDS) {
+      const raw = values[k]?.trim();
+      if (raw) args[k] = Number(raw.replace(",", "."));
+    }
+    mutation.mutate(
+      { name: "compute_forecast", args },
+      {
+        onSuccess: (r) => {
+          setOpen(false);
+          toast({
+            title: r?.cached ? "Prévision identique de moins de 24 h" : "Prévision calculée",
+          });
+        },
+        onError: (e) =>
+          toast({ title: "Refusé", description: (e as Error).message, variant: "destructive" }),
+      },
+    );
+  };
+
+  return (
+    <>
+      <Button size="sm" onClick={openDialog}>
+        Calculer une prévision
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Prévision du programme</DialogTitle>
+            <DialogDescription>
+              Les hypothèses laissées vides reprennent la prévision précédente. Trois scénarios au
+              minimum (rendement mensuel en %).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3">
+            {scenarios.map((s, i) => (
+              <div key={i} className="grid grid-cols-2 gap-2">
+                <Input
+                  value={s.name}
+                  onChange={(e) =>
+                    setScenarios((p) =>
+                      p.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)),
+                    )
+                  }
+                />
+                <Input
+                  inputMode="decimal"
+                  value={s.rate}
+                  onChange={(e) =>
+                    setScenarios((p) =>
+                      p.map((x, j) => (j === i ? { ...x, rate: e.target.value } : x)),
+                    )
+                  }
+                />
+              </div>
+            ))}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setScenarios((p) => [...p, { name: "", rate: "" }])}
+            >
+              Ajouter un scénario
+            </Button>
+            {FORECAST_FIELDS.map(([k, label]) => (
+              <div key={k} className="grid gap-1.5">
+                <Label>{label}</Label>
+                <Input
+                  inputMode="decimal"
+                  value={values[k] ?? ""}
+                  onChange={(e) => setValues((p) => ({ ...p, [k]: e.target.value }))}
+                />
+              </div>
+            ))}
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
+              Recalculer même si une prévision identique a moins de 24 h
+            </label>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              Annuler
+            </Button>
+            <Button disabled={mutation.isPending} onClick={submit}>
+              {mutation.isPending ? "…" : "Calculer"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function ForecastTab() {
+  const forecast = useDcaQuery<Row | null>("get_forecast");
+  const history = useDcaQuery<Row[]>("list_forecasts");
+  const f = forecast.data;
+  const results: Row = f?.results ?? {};
+  const projection: Row = results.projection ?? {};
+  const scenarios: Row[] = projection.scenarios ?? [];
+  const realised: Row = results.realised ?? {};
+  const cash: Row = projection.cash ?? {};
+  const [selected, setSelected] = useState("");
+  const shown = scenarios.find((s) => s.name === selected) ?? scenarios[0];
+
+  return (
+    <div className="space-y-4">
+      <Section
+        title="Prévisionnel"
+        description="Projection de la collecte, du prix de part, de la dilution, de la viabilité du budget de coûts et du besoin de trésorerie jusqu'à la fin du programme."
+        actions={<ForecastForm hypotheses={f?.hypotheses} />}
+      >
+        <Loading loading={forecast.isLoading} error={forecast.error}>
+          {!f ? (
+            <p className="text-muted-foreground text-sm">Aucune prévision calculée.</p>
+          ) : (
+            <div className="space-y-4">
+              <p className="text-muted-foreground text-xs">
+                Calculée le {day(f.createdAt)} par {text(f.createdBy)} · base {month(f.basePeriod)}{" "}
+                · {month(projection.firstMonth)} → {month(projection.lastMonth)}
+              </p>
+              {(results.warnings ?? []).map((w: string) => (
+                <p key={w} className="text-sm text-amber-600">
+                  {w}
+                </p>
+              ))}
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <Kpi
+                  label="Performance cumulée"
+                  value={
+                    realised.cumulativeReturnPct != null
+                      ? `${num(realised.cumulativeReturnPct)} %`
+                      : "—"
+                  }
+                  hint={`${text(realised.closings)} clôtures publiées`}
+                />
+                <Kpi
+                  label="Performance annualisée"
+                  value={
+                    realised.annualisedReturnPct != null
+                      ? `${num(realised.annualisedReturnPct)} %`
+                      : "—"
+                  }
+                  hint={text(realised.annualisationNote) || undefined}
+                />
+                <Kpi
+                  label="Estimation du mois en cours"
+                  value={results.estimate ? gbp(results.estimate.price) : "—"}
+                  hint={
+                    results.estimate ? `brouillon ${month(results.estimate.period)}` : undefined
+                  }
+                />
+                <Kpi
+                  label="Besoin de trésorerie"
+                  value={gbp(cash.needGbp)}
+                  hint={`solde min. ${gbp(cash.minBalanceGbp)} (${month(cash.minBalanceMonth)})`}
+                />
+              </div>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Scénario</TableHead>
+                    <TableHead className="text-right">Rdt/mois</TableHead>
+                    <TableHead className="text-right">Collecte</TableHead>
+                    <TableHead className="text-right">Parts créées</TableHead>
+                    <TableHead className="text-right">Part fin</TableHead>
+                    <TableHead className="text-right">NAV fin</TableHead>
+                    <TableHead className="text-right">Dilution</TableHead>
+                    <TableHead>Viable dès</TableHead>
+                    <TableHead>Alerte dilution</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {scenarios.map((s) => (
+                    <TableRow
+                      key={s.name}
+                      className="cursor-pointer"
+                      onClick={() => setSelected(s.name)}
+                      data-state={s === shown ? "selected" : undefined}
+                    >
+                      <TableCell className="font-medium">{s.name}</TableCell>
+                      <TableCell className="text-right">{num(s.monthlyReturnPct)} %</TableCell>
+                      <TableCell className="text-right">{gbp(s.collectionTotalGbp)}</TableCell>
+                      <TableCell className="text-right font-mono">
+                        {num(s.unitsCreatedTotal, 4)}
+                      </TableCell>
+                      <TableCell className="text-right">{gbp(s.priceEnd)}</TableCell>
+                      <TableCell className="text-right">{gbp(s.navEndGbp)}</TableCell>
+                      <TableCell className="text-right">{num(s.dilutionEndPct)} %</TableCell>
+                      <TableCell>
+                        {s.viabilityMonth ? (
+                          month(s.viabilityMonth)
+                        ) : (
+                          <Badge variant="destructive">jamais</Badge>
+                        )}
+                        <span className="text-muted-foreground text-xs">
+                          {" "}
+                          ({text(s.monthsOverBudget)} mois hors budget)
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        {s.dilutionAlertMonth ? month(s.dilutionAlertMonth) : "—"}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </Loading>
+      </Section>
+      {shown && (
+        <Section title={`Projection mensuelle — scénario ${text(shown.name)}`}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Mois</TableHead>
+                <TableHead className="text-right">Collecte</TableHead>
+                <TableHead className="text-right">Part</TableHead>
+                <TableHead className="text-right">Parts créées</TableHead>
+                <TableHead className="text-right">Parts</TableHead>
+                <TableHead className="text-right">NAV</TableHead>
+                <TableHead className="text-right">Dilution</TableHead>
+                <TableHead className="text-right">Charges / NAV</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(shown.months ?? []).map((m: Row) => (
+                <TableRow key={m.month}>
+                  <TableCell>{month(m.month)}</TableCell>
+                  <TableCell className="text-right">{gbp(m.collectionGbp)}</TableCell>
+                  <TableCell className="text-right">{gbp(m.price)}</TableCell>
+                  <TableCell className="text-right font-mono">{num(m.unitsCreated, 4)}</TableCell>
+                  <TableCell className="text-right font-mono">{num(m.units, 4)}</TableCell>
+                  <TableCell className="text-right">{gbp(m.navGbp)}</TableCell>
+                  <TableCell className="text-right">{num(m.dilutionPct)} %</TableCell>
+                  <TableCell className="text-right">
+                    {m.chargesRatioPct != null ? `${num(m.chargesRatioPct)} %` : "—"}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Section>
+      )}
+      <Section title="Historique des prévisions">
+        <Loading loading={history.isLoading} error={history.error}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead>Par</TableHead>
+                <TableHead>Base</TableHead>
+                <TableHead>Scénarios</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(history.data ?? []).length === 0 && <Empty cols={4} />}
+              {(history.data ?? []).map((h) => (
+                <TableRow key={h.id}>
+                  <TableCell>{text(h.createdAt).slice(0, 16).replace("T", " ")}</TableCell>
+                  <TableCell>{text(h.createdBy)}</TableCell>
+                  <TableCell>{month(h.basePeriod)}</TableCell>
+                  <TableCell>
+                    {(h.scenarios ?? [])
+                      .map((s: Row) => `${s.name} ${num(s.monthlyReturnPct)} %`)
+                      .join(" · ")}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Loading>
+      </Section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Settlement (DFC-DCA-002 §3.2.6)
+// ---------------------------------------------------------------------------
+
+const PLAN_FIELDS: Field[] = [
+  { name: "batchName", label: "Nom du lot" },
+  { name: "conversionDate", label: "Date de conversion", type: "date" },
+  { name: "ticker", label: "Titre de destination (ticker)" },
+  { name: "pricePerUnitGbp", label: "Prix de part (défaut : dernier publié)", type: "number" },
+  { name: "executionPriceGbp", label: "Prix d'exécution attendu (GBP)", type: "number" },
+  { name: "conversionRatio", label: "Ratio de conversion (titres par part)", type: "number" },
+  { name: "cashAvailableGbp", label: "Trésorerie disponible (GBP)", type: "number" },
+  { name: "notes", label: "Notes", type: "textarea" },
+];
+
+const LIMIT_FIELDS: Field[] = [
+  { name: "grossLeverage", label: "Levier brut après création", type: "number" },
+  { name: "grossExposurePct", label: "Exposition brute après création (%)", type: "number" },
+  {
+    name: "maxConcentrationPct",
+    label: "Plus grosse ligne après création (% NAV)",
+    type: "number",
+  },
+  { name: "drawdownPct", label: "Drawdown actuel (%, négatif)", type: "number" },
+  {
+    name: "costRatioPct",
+    label: "Coûts annuels / NAV (%, défaut : 12 derniers mois)",
+    type: "number",
+  },
+];
+
+const G0_FIELDS: Field[] = [
+  { name: "g0Limits.maxGrossLeverage", label: "Levier brut max", type: "number" },
+  { name: "g0Limits.maxGrossExposurePct", label: "Exposition brute max (%)", type: "number" },
+  { name: "g0Limits.concentrationSoftPct", label: "Concentration — alerte (%)", type: "number" },
+  { name: "g0Limits.concentrationHardPct", label: "Concentration — limite (%)", type: "number" },
+  { name: "g0Limits.drawdownStopPct", label: "Stop drawdown (%, négatif)", type: "number" },
+];
+
+const FILL_FIELDS: Field[] = [
+  {
+    name: "orderStatus",
+    label: "Statut",
+    type: "select",
+    options: ["FILLED", "PARTIAL", "REJECTED"],
+    required: true,
+  },
+  { name: "orderId", label: "N° d'ordre broker" },
+  { name: "fillPrice", label: "Prix d'exécution", type: "number" },
+  { name: "fillQuantity", label: "Quantité exécutée", type: "number" },
+  { name: "commissionGbp", label: "Commission (GBP)", type: "number" },
+  { name: "notes", label: "Notes", type: "textarea" },
+];
+
+function OrdersButton({ batchId }: { batchId: string }) {
+  const { toast } = useToast();
+  const download = async () => {
+    try {
+      const r = await dcaAction<Row>("get_settlement_orders", { batchId });
+      const url = URL.createObjectURL(new Blob([r.csv], { type: "text/csv" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = r.filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toast({ title: "Refusé", description: (e as Error).message, variant: "destructive" });
+    }
+  };
+  return (
+    <Button size="sm" variant="outline" onClick={download}>
+      Fichier d'ordres (CSV)
+    </Button>
+  );
+}
+
+function SettlementTab() {
+  const settlement = useDcaQuery<Row | null>("get_settlement");
+  const overview = useDcaQuery<Row>("get_overview");
+  const b = settlement.data;
+  const g0: Row = overview.data?.program?.g0_limits ?? {};
+  const g0Initial = Object.fromEntries(Object.entries(g0).map(([k, v]) => [`g0Limits.${k}`, v]));
+  const status = b?.status as string | undefined;
+  const fixed = b ? { batchId: b.id } : {};
+  const report: Row | null = b?.limit_checks ?? null;
+  const need: Row = b?.cashNeed ?? {};
+
+  return (
+    <div className="space-y-4">
+      <Section
+        title="Règlement (conversion des parts)"
+        description="Planifier le lot, contrôler les limites G0, faire approuver par le CIO, exécuter chez le broker, puis confirmer chaque ligne."
+        actions={
+          <>
+            <ActionButton
+              label="Limites G0"
+              title="Limites G0 (DFC-PARAM-001)"
+              action="update_program"
+              fields={G0_FIELDS}
+              initial={g0Initial}
+            />
+            {(!b || status === "planned" || status === "reversed" || status === "completed") && (
+              <ActionButton
+                label={status === "planned" ? "Recalculer le lot" : "Planifier le règlement"}
+                title="Planifier le règlement"
+                description="Une ligne par détenteur du registre, valorisée au dernier prix publié."
+                action="plan_settlement"
+                fields={PLAN_FIELDS}
+                variant="default"
+              />
+            )}
+          </>
+        }
+      >
+        <Loading loading={settlement.isLoading} error={settlement.error}>
+          {!b ? (
+            <p className="text-muted-foreground text-sm">Aucun lot de règlement.</p>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{text(b.batch_name)}</span>
+                <StatusBadge value={status} />
+                <span className="text-muted-foreground text-xs">
+                  conversion {day(b.conversion_date)} · {text(b.ticker) || "ticker non défini"} ·
+                  prix de part {gbp(b.price_per_unit_gbp)} ({month(b.price_period)})
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <Kpi label="Parts" value={num(b.units_total, 6)} />
+                <Kpi label="Montant à acheter" value={gbp(b.amount_gbp_total)} />
+                <Kpi label="Trésorerie disponible" value={gbp(b.cash_available_gbp)} />
+                <Kpi
+                  label="Besoin de trésorerie"
+                  value={gbp(need.needGbp)}
+                  hint={
+                    need.needPctOfNav != null ? (
+                      <span className={need.alert ? "text-destructive" : undefined}>
+                        {num(need.needPctOfNav)} % de la NAV{need.alert ? " — alerte" : ""}
+                      </span>
+                    ) : undefined
+                  }
+                />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {status === "planned" && (
+                  <>
+                    <ActionButton
+                      label="Contrôler les limites"
+                      title="Contrôle des limites G0"
+                      description="Une limite dépassée ou non mesurée bloque l'approbation."
+                      action="check_settlement_limits"
+                      fixed={fixed}
+                      fields={LIMIT_FIELDS}
+                    />
+                    <ActionButton
+                      label="Approuver (CIO)"
+                      title=""
+                      action="approve_settlement"
+                      fixed={fixed}
+                      fields={[]}
+                      variant="default"
+                      confirm="Approuver ce lot de règlement ?"
+                    />
+                  </>
+                )}
+                {status === "approved" && (
+                  <ActionButton
+                    label="Lancer l'exécution"
+                    title=""
+                    action="start_settlement_execution"
+                    fixed={fixed}
+                    fields={[]}
+                    variant="default"
+                  />
+                )}
+                {(status === "approved" ||
+                  status === "execution_in_progress" ||
+                  status === "completed") && <OrdersButton batchId={b.id} />}
+                {status !== "completed" && status !== "reversed" && (
+                  <ActionButton
+                    label="Annuler le lot"
+                    title="Annuler le lot de règlement"
+                    action="cancel_settlement"
+                    fixed={fixed}
+                    fields={[{ name: "reason", label: "Motif", type: "textarea", required: true }]}
+                    variant="ghost"
+                  />
+                )}
+              </div>
+              {report && (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Limite G0</TableHead>
+                      <TableHead className="text-right">Valeur</TableHead>
+                      <TableHead className="text-right">Limite</TableHead>
+                      <TableHead>Statut</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(report.checks ?? []).map((c: Row) => (
+                      <TableRow key={c.code}>
+                        <TableCell>{text(c.label)}</TableCell>
+                        <TableCell className="text-right">{num(c.value)}</TableCell>
+                        <TableCell className="text-right">{num(c.limit)}</TableCell>
+                        <TableCell>
+                          <StatusBadge value={c.status} />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Détenteur</TableHead>
+                    <TableHead className="text-right">Parts</TableHead>
+                    <TableHead className="text-right">Montant</TableHead>
+                    <TableHead className="text-right">Ordre</TableHead>
+                    <TableHead>Exécution</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {(b.items ?? []).length === 0 && <Empty cols={6} />}
+                  {(b.items ?? []).map((i: Row) => (
+                    <TableRow key={i.id}>
+                      <TableCell className="font-medium">{text(i.holder_name)}</TableCell>
+                      <TableCell className="text-right font-mono">{num(i.units, 6)}</TableCell>
+                      <TableCell className="text-right">{gbp(i.amount_gbp)}</TableCell>
+                      <TableCell className="text-right font-mono">{num(i.order_size, 0)}</TableCell>
+                      <TableCell>
+                        <StatusBadge value={i.order_status} />
+                        {i.fill_price != null && (
+                          <span className="text-muted-foreground text-xs">
+                            {" "}
+                            {num(i.fill_quantity, 0)} @ {num(i.fill_price, 4)}
+                          </span>
+                        )}
+                        {i.confirmed && <Badge variant="default"> confirmé</Badge>}
+                      </TableCell>
+                      <TableCell className="space-x-1 whitespace-nowrap text-right">
+                        {status === "execution_in_progress" && !i.confirmed && (
+                          <>
+                            <ActionButton
+                              label="Exécution"
+                              title={`Exécution — ${text(i.holder_name)}`}
+                              action="record_settlement_fill"
+                              fixed={{ itemId: i.id }}
+                              fields={FILL_FIELDS}
+                              initial={{
+                                orderStatus: i.order_status,
+                                orderId: i.order_id,
+                                fillPrice: i.fill_price,
+                                fillQuantity: i.fill_quantity,
+                                commissionGbp: i.commission_gbp,
+                              }}
+                            />
+                            {i.order_status === "FILLED" && (
+                              <ActionButton
+                                label="Confirmer"
+                                title=""
+                                action="confirm_settlement_item"
+                                fixed={{ itemId: i.id }}
+                                fields={[]}
+                                variant="default"
+                              />
+                            )}
+                          </>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </Loading>
+      </Section>
+    </div>
+  );
+}
+
 export function ShareholderDcaView() {
   return (
     <Tabs defaultValue="overview" className="space-y-4">
@@ -1384,6 +2013,8 @@ export function ShareholderDcaView() {
         <TabsTrigger value="register">Registre</TabsTrigger>
         <TabsTrigger value="charges">Charges & flux</TabsTrigger>
         <TabsTrigger value="pockets">Poches</TabsTrigger>
+        <TabsTrigger value="forecast">Prévisionnel</TabsTrigger>
+        <TabsTrigger value="settlement">Règlement</TabsTrigger>
       </TabsList>
       <TabsContent value="overview">
         <OverviewTab />
@@ -1405,6 +2036,12 @@ export function ShareholderDcaView() {
       </TabsContent>
       <TabsContent value="pockets">
         <PocketsTab />
+      </TabsContent>
+      <TabsContent value="forecast">
+        <ForecastTab />
+      </TabsContent>
+      <TabsContent value="settlement">
+        <SettlementTab />
       </TabsContent>
     </Tabs>
   );
