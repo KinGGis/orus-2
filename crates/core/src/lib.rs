@@ -9,6 +9,7 @@ pub mod activities;
 pub mod addons;
 pub mod assets;
 pub mod constants;
+pub mod dca;
 pub mod errors;
 pub mod events;
 pub mod fx;

@@ -1,0 +1,1411 @@
+/**
+ * ShareholderDcaView - Administration of the DCA programme (DFC-DCA-001 / 002).
+ * Every button calls the same server action an AI agent reaches through the dca_* MCP tools.
+ */
+import { useState, type ReactNode } from "react";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@wealthfolio/ui/components/ui/card";
+import { Button } from "@wealthfolio/ui/components/ui/button";
+import { Input } from "@wealthfolio/ui/components/ui/input";
+import { Label } from "@wealthfolio/ui/components/ui/label";
+import { Badge } from "@wealthfolio/ui/components/ui/badge";
+import { Textarea } from "@wealthfolio/ui/components/ui/textarea";
+import { Skeleton } from "@wealthfolio/ui/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@wealthfolio/ui/components/ui/tabs";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@wealthfolio/ui/components/ui/table";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@wealthfolio/ui/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@wealthfolio/ui/components/ui/select";
+import { useToast } from "@wealthfolio/ui/components/ui/use-toast";
+
+import { useDcaMutation, useDcaQuery, type DcaArgs } from "@/features/orus-integration";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Row = Record<string, any>;
+
+// ---------------------------------------------------------------------------
+// Formatting
+// ---------------------------------------------------------------------------
+
+function text(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  return typeof value === "object"
+    ? JSON.stringify(value)
+    : String(value as string | number | boolean);
+}
+
+function num(value: unknown, digits = 2): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const n = Number(value);
+  return Number.isFinite(n)
+    ? n.toLocaleString("fr-FR", { minimumFractionDigits: digits, maximumFractionDigits: digits })
+    : text(value);
+}
+
+const gbp = (value: unknown) => (value === null || value === undefined ? "—" : `£${num(value)}`);
+const month = (value: unknown) => (typeof value === "string" ? value.slice(0, 7) : "—");
+const day = (value: unknown) => (typeof value === "string" ? value.slice(0, 10) : "—");
+
+const STATUS_VARIANT: Record<string, "default" | "secondary" | "destructive" | "outline"> = {
+  published: "default",
+  validated: "secondary",
+  draft: "outline",
+  cashed: "default",
+  expected: "outline",
+  unmatched: "destructive",
+  rejected: "destructive",
+  refunded: "secondary",
+  active: "default",
+  certified: "secondary",
+  prospect: "outline",
+  suspended: "destructive",
+  exited: "secondary",
+  open: "destructive",
+  settled: "default",
+  blocking: "destructive",
+  warning: "secondary",
+  info: "outline",
+};
+
+function StatusBadge({ value }: { value: unknown }) {
+  if (!value) return <span className="text-muted-foreground">—</span>;
+  const label = text(value);
+  return <Badge variant={STATUS_VARIANT[label] ?? "outline"}>{label}</Badge>;
+}
+
+// ---------------------------------------------------------------------------
+// Generic action form
+// ---------------------------------------------------------------------------
+
+interface Field {
+  name: string;
+  label: string;
+  type?:
+    | "text"
+    | "number"
+    | "date"
+    | "month"
+    | "select"
+    | "textarea"
+    | "checkbox"
+    | "shareholder"
+    | "pocket";
+  options?: string[];
+  required?: boolean;
+}
+
+function ShareholderSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { data } = useDcaQuery<Row[]>("find_shareholders");
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger>
+        <SelectValue placeholder="Choisir un actionnaire" />
+      </SelectTrigger>
+      <SelectContent>
+        {(data ?? []).map((s) => (
+          <SelectItem key={s.userId} value={s.userId}>
+            {s.name ?? s.email} {s.dcaStatus ? `· DCA ${s.dcaStatus}` : ""}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function PocketSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { data } = useDcaQuery<Row[]>("list_pockets");
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger>
+        <SelectValue placeholder="Choisir une poche" />
+      </SelectTrigger>
+      <SelectContent>
+        {(data ?? []).map((p) => (
+          <SelectItem key={p.code} value={p.code}>
+            {p.label} ({p.code})
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function toInput(value: unknown, type: Field["type"]): string {
+  if (value === null || value === undefined) return "";
+  if (type === "date") return text(value).slice(0, 10);
+  if (type === "month") return text(value).slice(0, 7);
+  return text(value);
+}
+
+function ActionButton({
+  label,
+  title,
+  description,
+  action,
+  fields,
+  initial = {},
+  fixed = {},
+  variant = "outline",
+  confirm,
+}: {
+  label: ReactNode;
+  title: string;
+  description?: string;
+  action: string;
+  fields: Field[];
+  initial?: Row;
+  fixed?: DcaArgs;
+  variant?: "default" | "outline" | "secondary" | "destructive" | "ghost";
+  confirm?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const mutation = useDcaMutation<Row>();
+  const { toast } = useToast();
+
+  const openDialog = () => {
+    setValues(Object.fromEntries(fields.map((f) => [f.name, toInput(initial[f.name], f.type)])));
+    setOpen(true);
+  };
+
+  const submit = () => {
+    if (confirm && !window.confirm(confirm)) return;
+    const args: DcaArgs = { ...fixed };
+    for (const field of fields) {
+      const raw = values[field.name]?.trim() ?? "";
+      if (raw === "") continue;
+      if (field.type === "number") args[field.name] = Number(raw.replace(",", "."));
+      else if (field.type === "checkbox") args[field.name] = raw === "true";
+      else args[field.name] = raw;
+    }
+    mutation.mutate(
+      { name: action, args },
+      {
+        onSuccess: (result) => {
+          setOpen(false);
+          const warning = result && typeof result === "object" ? (result as Row).warning : null;
+          toast({ title: "Enregistré", description: warning ?? undefined });
+        },
+        onError: (e) =>
+          toast({ title: "Refusé", description: (e as Error).message, variant: "destructive" }),
+      },
+    );
+  };
+
+  // One-click action without any field.
+  if (fields.length === 0) {
+    return (
+      <Button size="sm" variant={variant} disabled={mutation.isPending} onClick={submit}>
+        {label}
+      </Button>
+    );
+  }
+
+  const set = (name: string) => (v: string) => setValues((prev) => ({ ...prev, [name]: v }));
+
+  return (
+    <>
+      <Button size="sm" variant={variant} onClick={openDialog}>
+        {label}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{title}</DialogTitle>
+            {description && <DialogDescription>{description}</DialogDescription>}
+          </DialogHeader>
+          <div className="grid gap-3">
+            {fields.map((field) => (
+              <div key={field.name} className="grid gap-1.5">
+                <Label>
+                  {field.label}
+                  {field.required && " *"}
+                </Label>
+                {field.type === "select" || field.type === "checkbox" ? (
+                  <Select value={values[field.name] ?? ""} onValueChange={set(field.name)}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="—" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(field.type === "checkbox" ? ["true", "false"] : (field.options ?? [])).map(
+                        (o) => (
+                          <SelectItem key={o} value={o}>
+                            {field.type === "checkbox" ? (o === "true" ? "Oui" : "Non") : o}
+                          </SelectItem>
+                        ),
+                      )}
+                    </SelectContent>
+                  </Select>
+                ) : field.type === "shareholder" ? (
+                  <ShareholderSelect value={values[field.name] ?? ""} onChange={set(field.name)} />
+                ) : field.type === "pocket" ? (
+                  <PocketSelect value={values[field.name] ?? ""} onChange={set(field.name)} />
+                ) : field.type === "textarea" ? (
+                  <Textarea
+                    value={values[field.name] ?? ""}
+                    onChange={(e) => set(field.name)(e.target.value)}
+                  />
+                ) : (
+                  <Input
+                    type={field.type === "number" ? "text" : (field.type ?? "text")}
+                    inputMode={field.type === "number" ? "decimal" : undefined}
+                    value={values[field.name] ?? ""}
+                    onChange={(e) => set(field.name)(e.target.value)}
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              Annuler
+            </Button>
+            <Button
+              disabled={
+                mutation.isPending || fields.some((f) => f.required && !values[f.name]?.trim())
+              }
+              onClick={submit}
+            >
+              {mutation.isPending ? "…" : "Valider"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Field sets
+// ---------------------------------------------------------------------------
+
+const CURRENCIES = ["GBP", "EUR", "USD"];
+const PAYMENT_STATUSES = ["expected", "cashed", "unmatched", "rejected", "refunded"];
+const SOURCE_QUALITIES = ["primary_auditable", "primary_partial", "secondary"];
+
+const SUBSCRIBER_FIELDS: Field[] = [
+  { name: "userId", label: "Actionnaire", type: "shareholder", required: true },
+  {
+    name: "certificationType",
+    label: "Certification",
+    type: "select",
+    options: ["hnw", "sophisticated", "existing_shareholder"],
+  },
+  { name: "certificationDate", label: "Date de certification", type: "date" },
+  { name: "certificationExpiresAt", label: "Expiration de la certification", type: "date" },
+  {
+    name: "subscriberStatus",
+    label: "Statut souscripteur",
+    type: "select",
+    options: ["prospect", "certified", "active", "suspended", "exited"],
+  },
+  {
+    name: "commitmentStatus",
+    label: "Engagement",
+    type: "select",
+    options: ["active", "suspended", "terminated"],
+  },
+  { name: "monthlyAmount", label: "Montant mensuel", type: "number" },
+  { name: "currency", label: "Devise de l'engagement", type: "select", options: CURRENCIES },
+  { name: "paymentCurrency", label: "Devise de paiement", type: "select", options: CURRENCIES },
+  { name: "startMonth", label: "Premier mois", type: "month" },
+  { name: "endMonth", label: "Dernier mois", type: "month" },
+  { name: "entryDate", label: "Date d'entrée", type: "date" },
+  { name: "bankReference", label: "Référence bancaire" },
+  { name: "notes", label: "Notes", type: "textarea" },
+];
+
+const PAYMENT_FIELDS: Field[] = [
+  { name: "userId", label: "Actionnaire (vide si non identifié)", type: "shareholder" },
+  { name: "amount", label: "Montant reçu", type: "number", required: true },
+  { name: "currency", label: "Devise", type: "select", options: CURRENCIES },
+  { name: "valueDate", label: "Date de valeur", type: "date", required: true },
+  { name: "fxRate", label: "Taux vers GBP (si non GBP)", type: "number" },
+  { name: "amountGbp", label: "Montant GBP (si connu)", type: "number" },
+  { name: "status", label: "Statut", type: "select", options: PAYMENT_STATUSES },
+  { name: "period", label: "Mois de clôture (forcer)", type: "month" },
+  { name: "bankReference", label: "Référence bancaire" },
+  { name: "receivingAccount", label: "Compte de réception" },
+  { name: "externalId", label: "Id transaction bancaire" },
+  { name: "notes", label: "Notes", type: "textarea" },
+];
+
+const CHARGE_FIELDS: Field[] = [
+  { name: "period", label: "Mois", type: "month", required: true },
+  { name: "label", label: "Libellé", required: true },
+  { name: "amount", label: "Montant", type: "number", required: true },
+  { name: "currency", label: "Devise", type: "select", options: CURRENCIES },
+  { name: "fxRate", label: "Taux vers GBP", type: "number" },
+  { name: "amountGbp", label: "Montant GBP", type: "number" },
+  { name: "allocation", label: "Imputation", type: "select", options: ["fund", "reinvoiced"] },
+  { name: "receivableGbp", label: "Créance GBP (refacturée)", type: "number" },
+  { name: "chargeDate", label: "Date", type: "date" },
+  { name: "category", label: "Catégorie" },
+  { name: "counterparty", label: "Contrepartie" },
+  { name: "relatedParty", label: "Partie liée", type: "checkbox" },
+  { name: "decision", label: "Décision" },
+  { name: "notes", label: "Notes", type: "textarea" },
+];
+
+const FLOW_FIELDS: Field[] = [
+  { name: "period", label: "Mois", type: "month", required: true },
+  { name: "fromPocket", label: "Poche source", type: "pocket", required: true },
+  { name: "toPocket", label: "Poche destination", type: "pocket", required: true },
+  { name: "amount", label: "Montant", type: "number", required: true },
+  { name: "currency", label: "Devise", type: "select", options: CURRENCIES },
+  { name: "fxRate", label: "Taux vers GBP", type: "number" },
+  { name: "fees", label: "Frais", type: "number" },
+  { name: "feesCurrency", label: "Devise des frais", type: "select", options: CURRENCIES },
+  { name: "feesFxRate", label: "Taux des frais vers GBP", type: "number" },
+  { name: "flowDate", label: "Date", type: "date" },
+  { name: "justification", label: "Justification", type: "textarea" },
+];
+
+const POCKET_FIELDS: Field[] = [
+  { name: "code", label: "Code", required: true },
+  { name: "label", label: "Libellé" },
+  { name: "nativeCurrency", label: "Devise", type: "select", options: [...CURRENCIES, "USDT"] },
+  { name: "valuationSource", label: "Source de valorisation" },
+  {
+    name: "sourceQuality",
+    label: "Qualité de la source",
+    type: "select",
+    options: SOURCE_QUALITIES,
+  },
+  { name: "inOperationalScope", label: "Dans le périmètre", type: "checkbox" },
+  { name: "sortOrder", label: "Ordre", type: "number" },
+];
+
+const VALUATION_FIELDS: Field[] = [
+  { name: "period", label: "Mois de clôture", type: "month", required: true },
+  { name: "pocketCode", label: "Poche", type: "pocket", required: true },
+  { name: "valueGbp", label: "Valeur GBP", type: "number" },
+  { name: "nativeAmount", label: "Valeur en devise de la poche", type: "number" },
+  { name: "fxRate", label: "Taux vers GBP", type: "number" },
+  {
+    name: "sourceQuality",
+    label: "Qualité de la source",
+    type: "select",
+    options: SOURCE_QUALITIES,
+  },
+  { name: "quoteDate", label: "Date de cotation", type: "date" },
+  { name: "source", label: "Source" },
+  { name: "limitComment", label: "Limites connues", type: "textarea" },
+];
+
+const COMPUTE_FIELDS: Field[] = [
+  { name: "method", label: "Méthode", type: "select", options: ["v2_capital", "v1_liability"] },
+  { name: "fxEurGbp", label: "Taux EUR→GBP de clôture", type: "number" },
+  { name: "fxUsdGbp", label: "Taux USD→GBP de clôture", type: "number" },
+  { name: "feesPaidGbp", label: "Frais payés ce mois (GBP)", type: "number" },
+  { name: "provisional", label: "Provisoire", type: "checkbox" },
+  { name: "anomalyComment", label: "Commentaire d'anomalie", type: "textarea" },
+  { name: "documentReference", label: "Référence de l'arrêté" },
+];
+
+const PROGRAM_FIELDS: Field[] = [
+  { name: "cutoffDay", label: "Jour de cut-off", type: "number" },
+  { name: "managementFeePct", label: "Frais de gestion annuels (%)", type: "number" },
+  { name: "minMonthlyAmount", label: "Montant mensuel minimum", type: "number" },
+  { name: "reconciliationThresholdPct", label: "Seuil de réconciliation (%)", type: "number" },
+  { name: "restatementThresholdPct", label: "Seuil de retraitement (%)", type: "number" },
+  { name: "receivableThresholdClosings", label: "Créance ouverte max (clôtures)", type: "number" },
+  { name: "transferCostThresholdPct", label: "Seuil coût de transfert (%)", type: "number" },
+  { name: "annualCostBudgetPct", label: "Budget de coûts annuel (%)", type: "number" },
+  { name: "paymentReminderDays", label: "Relance paiement (jours)", type: "number" },
+  { name: "lockupYears", label: "Lock-up (années)", type: "number" },
+  { name: "conversionRatio", label: "Ratio de conversion", type: "number" },
+  { name: "conversionDate", label: "Date de conversion", type: "date" },
+  { name: "endMonth", label: "Fin du programme", type: "month" },
+  { name: "status", label: "Statut" },
+  { name: "notes", label: "Notes", type: "textarea" },
+];
+
+const PROGRAM_KEYS: Record<string, string> = {
+  cutoffDay: "cutoff_day",
+  managementFeePct: "management_fee_pct",
+  minMonthlyAmount: "min_monthly_amount",
+  reconciliationThresholdPct: "reconciliation_threshold_pct",
+  restatementThresholdPct: "restatement_threshold_pct",
+  receivableThresholdClosings: "receivable_threshold_closings",
+  transferCostThresholdPct: "transfer_cost_threshold_pct",
+  annualCostBudgetPct: "annual_cost_budget_pct",
+  paymentReminderDays: "payment_reminder_days",
+  lockupYears: "lockup_years",
+  conversionRatio: "conversion_ratio",
+  conversionDate: "conversion_date",
+  endMonth: "end_month",
+  status: "status",
+  notes: "notes",
+};
+
+// ---------------------------------------------------------------------------
+// Building blocks
+// ---------------------------------------------------------------------------
+
+function Section({
+  title,
+  description,
+  actions,
+  children,
+}: {
+  title: string;
+  description?: string;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+        <div>
+          <CardTitle className="text-base">{title}</CardTitle>
+          {description && <CardDescription>{description}</CardDescription>}
+        </div>
+        {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+      </CardHeader>
+      <CardContent className="overflow-x-auto">{children}</CardContent>
+    </Card>
+  );
+}
+
+function Loading({
+  error,
+  loading,
+  children,
+}: {
+  error: unknown;
+  loading: boolean;
+  children: ReactNode;
+}) {
+  if (loading) return <Skeleton className="h-32 w-full" />;
+  if (error) return <p className="text-destructive text-sm">{(error as Error).message}</p>;
+  return <>{children}</>;
+}
+
+function Empty({ cols, text = "Aucune donnée" }: { cols: number; text?: string }) {
+  return (
+    <TableRow>
+      <TableCell colSpan={cols} className="text-muted-foreground text-center">
+        {text}
+      </TableCell>
+    </TableRow>
+  );
+}
+
+function Kpi({ label, value, hint }: { label: string; value: ReactNode; hint?: ReactNode }) {
+  return (
+    <Card className="p-3">
+      <p className="text-muted-foreground text-xs font-medium uppercase tracking-wider">{label}</p>
+      <p className="mt-1 text-lg font-semibold">{value}</p>
+      {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tabs
+// ---------------------------------------------------------------------------
+
+function OverviewTab() {
+  const overview = useDcaQuery<Row>("get_overview");
+  const alerts = useDcaQuery<Row>("get_alerts");
+  const o = overview.data ?? {};
+  const program: Row = o.program ?? {};
+  const programInitial = Object.fromEntries(
+    Object.entries(PROGRAM_KEYS).map(([k, col]) => [k, program[col]]),
+  );
+
+  return (
+    <div className="space-y-4">
+      <Loading loading={overview.isLoading} error={overview.error}>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <Kpi
+            label="Valeur de la part"
+            value={gbp(o.latestClosing?.share_value)}
+            hint={`Clôture publiée ${month(o.latestClosing?.period)}`}
+          />
+          <Kpi label="NAV du programme" value={gbp(o.latestClosing?.fund_nav)} />
+          <Kpi
+            label="Parts en circulation"
+            value={num(o.unitsOutstanding, 6)}
+            hint={
+              Number(o.unattributedUnits)
+                ? `${num(o.unattributedUnits, 6)} non attribuées`
+                : undefined
+            }
+          />
+          <Kpi label="Engagements mensuels actifs" value={gbp(o.activeMonthlyCommitment)} />
+          <Kpi
+            label="Prochaine clôture"
+            value={o.openClosing ? month(o.openClosing.period) : "—"}
+            hint={o.openClosing?.status}
+          />
+          <Kpi
+            label="Souscripteurs"
+            value={Object.values((o.subscribersByStatus ?? {}) as Record<string, number>).reduce(
+              (a, b) => a + b,
+              0,
+            )}
+            hint={Object.entries((o.subscribersByStatus ?? {}) as Record<string, number>)
+              .map(([k, v]) => `${v} ${k}`)
+              .join(" · ")}
+          />
+          <Kpi label="Paiements non rapprochés" value={o.unmatchedPayments ?? 0} />
+          <Kpi label="Créances ouvertes" value={o.openReceivables ?? 0} />
+        </div>
+      </Loading>
+
+      <Section
+        title="Alertes et contrôles"
+        description={alerts.data ? `Évaluées le ${day(alerts.data.evaluatedOn)}` : undefined}
+        actions={
+          <ActionButton
+            label="Paramètres du programme"
+            title="Paramètres du programme"
+            action="update_program"
+            fields={PROGRAM_FIELDS}
+            initial={programInitial}
+          />
+        }
+      >
+        <Loading loading={alerts.isLoading} error={alerts.error}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Code</TableHead>
+                <TableHead>Gravité</TableHead>
+                <TableHead>Message</TableHead>
+                <TableHead>Référence</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {((alerts.data?.alerts ?? []) as Row[]).length === 0 && (
+                <Empty cols={4} text="Aucune alerte" />
+              )}
+              {((alerts.data?.alerts ?? []) as Row[]).map((a, i) => (
+                <TableRow key={`${a.code}-${i}`}>
+                  <TableCell className="font-mono">{a.code}</TableCell>
+                  <TableCell>
+                    <StatusBadge value={a.severity} />
+                  </TableCell>
+                  <TableCell>{a.message}</TableCell>
+                  <TableCell className="text-muted-foreground font-mono text-xs">
+                    {a.reference ?? ""}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          {((alerts.data?.notImplemented ?? []) as string[]).map((n) => (
+            <p key={n} className="text-muted-foreground mt-2 text-xs">
+              Non couvert : {n}
+            </p>
+          ))}
+        </Loading>
+      </Section>
+    </div>
+  );
+}
+
+function SubscribersTab() {
+  const subscribers = useDcaQuery<Row[]>("list_subscribers");
+  return (
+    <Section
+      title="Souscripteurs"
+      description="Un souscripteur est un actionnaire Orus ; la certification est enregistrée dans sa fiche conformité."
+      actions={
+        <ActionButton
+          label="Ajouter un souscripteur"
+          title="Souscripteur DCA"
+          action="upsert_subscriber"
+          fields={SUBSCRIBER_FIELDS}
+          variant="default"
+        />
+      }
+    >
+      <Loading loading={subscribers.isLoading} error={subscribers.error}>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Nom</TableHead>
+              <TableHead>Statut</TableHead>
+              <TableHead>Engagement</TableHead>
+              <TableHead>Certification</TableHead>
+              <TableHead className="text-right">Versé (GBP)</TableHead>
+              <TableHead className="text-right">Parts</TableHead>
+              <TableHead className="text-right">Valeur</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {(subscribers.data ?? []).length === 0 && <Empty cols={8} />}
+            {(subscribers.data ?? []).map((s) => (
+              <TableRow key={s.id}>
+                <TableCell>
+                  <div className="font-medium">{s.name ?? "—"}</div>
+                  <div className="text-muted-foreground text-xs">{s.email}</div>
+                </TableCell>
+                <TableCell>
+                  <StatusBadge value={s.subscriberStatus} />
+                </TableCell>
+                <TableCell>
+                  {num(s.monthlyAmount)} {s.currency} / mois
+                  <div className="text-muted-foreground text-xs">{s.commitmentStatus}</div>
+                </TableCell>
+                <TableCell>
+                  {s.certificationType ?? "—"}
+                  <div className="text-muted-foreground text-xs">
+                    expire {day(s.certificationExpiresAt)}
+                  </div>
+                </TableCell>
+                <TableCell className="text-right">{gbp(s.paidGbp)}</TableCell>
+                <TableCell className="text-right font-mono">{num(s.units, 6)}</TableCell>
+                <TableCell className="text-right">{gbp(s.valueGbp)}</TableCell>
+                <TableCell className="space-x-1 whitespace-nowrap text-right">
+                  <ActionButton
+                    label="Modifier"
+                    title="Souscripteur DCA"
+                    action="upsert_subscriber"
+                    fields={SUBSCRIBER_FIELDS}
+                    initial={{ ...s, commitmentStatus: s.commitmentStatus }}
+                    variant="ghost"
+                  />
+                  <ActionButton
+                    label="Envoi document"
+                    title="Journaliser un envoi de document"
+                    description="Refusé si la certification n'est pas valide (AL-08)."
+                    action="log_distribution"
+                    fixed={{ userId: s.userId }}
+                    fields={[
+                      {
+                        name: "documentType",
+                        label: "Type de document",
+                        type: "select",
+                        options: [
+                          "term_sheet",
+                          "nav_statement",
+                          "unit_statement",
+                          "subscription_form",
+                          "other",
+                        ],
+                        required: true,
+                      },
+                      { name: "documentReference", label: "Référence" },
+                      { name: "period", label: "Mois", type: "month" },
+                      {
+                        name: "channel",
+                        label: "Canal",
+                        type: "select",
+                        options: ["email", "portal", "post"],
+                      },
+                      { name: "notes", label: "Notes", type: "textarea" },
+                    ]}
+                    variant="ghost"
+                  />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Loading>
+    </Section>
+  );
+}
+
+function PaymentsTab() {
+  const [status, setStatus] = useState<string>("all");
+  const payments = useDcaQuery<Row[]>("list_payments", status === "all" ? {} : { status });
+  return (
+    <Section
+      title="Paiements"
+      description="Cut-off : un paiement reçu jusqu'au jour de cut-off est du mois (groupe A), après il bascule au mois suivant (groupe B)."
+      actions={
+        <>
+          <Select value={status} onValueChange={setStatus}>
+            <SelectTrigger className="h-8 w-36">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Tous</SelectItem>
+              {PAYMENT_STATUSES.map((s) => (
+                <SelectItem key={s} value={s}>
+                  {s}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <ActionButton
+            label="Enregistrer un paiement"
+            title="Paiement reçu"
+            action="record_payment"
+            fields={PAYMENT_FIELDS}
+            variant="default"
+          />
+        </>
+      }
+    >
+      <Loading loading={payments.isLoading} error={payments.error}>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Date de valeur</TableHead>
+              <TableHead>Souscripteur</TableHead>
+              <TableHead className="text-right">Montant</TableHead>
+              <TableHead className="text-right">GBP</TableHead>
+              <TableHead>Clôture</TableHead>
+              <TableHead className="text-right">Parts</TableHead>
+              <TableHead>Statut</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {(payments.data ?? []).length === 0 && <Empty cols={8} />}
+            {(payments.data ?? []).map((p) => (
+              <TableRow key={p.id}>
+                <TableCell>{day(p.valueDate)}</TableCell>
+                <TableCell>
+                  {p.name ?? <span className="text-destructive">Non identifié</span>}
+                </TableCell>
+                <TableCell className="text-right">
+                  {num(p.amount)} {p.currency}
+                </TableCell>
+                <TableCell className="text-right">{gbp(p.amountGbp)}</TableCell>
+                <TableCell>
+                  {month(p.period)}{" "}
+                  {p.cutoffGroup && (
+                    <span className="text-muted-foreground text-xs">({p.cutoffGroup})</span>
+                  )}
+                </TableCell>
+                <TableCell className="text-right font-mono">
+                  {Number(p.units) ? num(p.units, 6) : "—"}
+                </TableCell>
+                <TableCell>
+                  <StatusBadge value={p.status} />
+                </TableCell>
+                <TableCell className="space-x-1 whitespace-nowrap text-right">
+                  {!p.userId && (
+                    <ActionButton
+                      label="Attribuer"
+                      title="Attribuer le paiement"
+                      description="Rattache le paiement (et ses parts s'il est déjà publié) à un actionnaire."
+                      action="attribute_units"
+                      fixed={{ paymentId: p.id }}
+                      fields={[
+                        {
+                          name: "userId",
+                          label: "Actionnaire",
+                          type: "shareholder",
+                          required: true,
+                        },
+                      ]}
+                    />
+                  )}
+                  {p.closingStatus !== "published" && (
+                    <ActionButton
+                      label="Modifier"
+                      title="Modifier le paiement"
+                      action="update_payment"
+                      fixed={{ paymentId: p.id }}
+                      fields={PAYMENT_FIELDS}
+                      initial={p}
+                      variant="ghost"
+                    />
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Loading>
+    </Section>
+  );
+}
+
+function ClosingDetail({ period }: { period: string }) {
+  const [open, setOpen] = useState(false);
+  const detail = useDcaQuery<Row>("get_closing", { period }, open);
+  const d = detail.data ?? {};
+  return (
+    <>
+      <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+        Détail
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Clôture {month(period)}</DialogTitle>
+            <DialogDescription>
+              {d.closing?.status} · méthode {d.closing?.method ?? "—"}
+            </DialogDescription>
+          </DialogHeader>
+          <Loading loading={detail.isLoading} error={detail.error}>
+            {((d.missingPockets ?? []) as string[]).length > 0 && (
+              <p className="text-destructive text-sm">
+                Poches non valorisées : {(d.missingPockets as string[]).join(", ")}
+              </p>
+            )}
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Poche</TableHead>
+                  <TableHead className="text-right">Valeur native</TableHead>
+                  <TableHead className="text-right">GBP</TableHead>
+                  <TableHead>Source</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {((d.valuations ?? []) as Row[]).map((v) => (
+                  <TableRow key={v.pocket_code}>
+                    <TableCell>{v.label}</TableCell>
+                    <TableCell className="text-right">{num(v.native_amount)}</TableCell>
+                    <TableCell className="text-right">{gbp(v.value_gbp)}</TableCell>
+                    <TableCell className="text-xs">
+                      {v.source_quality}
+                      {v.limit_comment && (
+                        <div className="text-muted-foreground">{v.limit_comment}</div>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+            <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+              <Kpi label="Actif" value={gbp(d.closing?.total_assets_gbp)} />
+              <Kpi label="NAV" value={gbp(d.closing?.fund_nav)} />
+              <Kpi label="Valeur de part" value={gbp(d.closing?.share_value)} />
+              <Kpi label="Parts fin" value={num(d.closing?.units_close, 6)} />
+            </div>
+            {d.closing?.controls && (
+              <pre className="bg-muted max-h-64 overflow-auto rounded p-2 text-xs">
+                {JSON.stringify(d.closing.controls, null, 2)}
+              </pre>
+            )}
+          </Loading>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function ClosingsTab() {
+  const closings = useDcaQuery<Row[]>("list_closings");
+  return (
+    <Section
+      title="Clôtures mensuelles"
+      description="Valoriser chaque poche, calculer, valider, puis publier. La publication émet les parts et est irréversible."
+      actions={
+        <>
+          <ActionButton
+            label="Valoriser une poche"
+            title="Valorisation de poche"
+            action="set_pocket_valuation"
+            fields={VALUATION_FIELDS}
+          />
+          <ActionButton
+            label="Calculer une clôture"
+            title="Calculer une clôture"
+            action="compute_closing"
+            fields={[
+              { name: "period", label: "Mois", type: "month", required: true },
+              ...COMPUTE_FIELDS,
+            ]}
+            variant="default"
+          />
+        </>
+      }
+    >
+      <Loading loading={closings.isLoading} error={closings.error}>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Mois</TableHead>
+              <TableHead>Statut</TableHead>
+              <TableHead className="text-right">Actif</TableHead>
+              <TableHead className="text-right">NAV</TableHead>
+              <TableHead className="text-right">Part</TableHead>
+              <TableHead className="text-right">Perf.</TableHead>
+              <TableHead className="text-right">Parts fin</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {(closings.data ?? []).length === 0 && <Empty cols={8} />}
+            {(closings.data ?? []).map((c) => {
+              const period = month(c.period);
+              return (
+                <TableRow key={c.period}>
+                  <TableCell className="font-medium">
+                    {period}
+                    {c.provisional && (
+                      <span className="text-muted-foreground text-xs"> (provisoire)</span>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <StatusBadge value={c.status} />
+                  </TableCell>
+                  <TableCell className="text-right">{gbp(c.totalAssetsGbp)}</TableCell>
+                  <TableCell className="text-right">{gbp(c.navGbp)}</TableCell>
+                  <TableCell className="text-right">{gbp(c.price)}</TableCell>
+                  <TableCell className="text-right">
+                    {c.returnPct != null ? `${num(c.returnPct)} %` : "—"}
+                  </TableCell>
+                  <TableCell className="text-right font-mono">{num(c.unitsClose, 6)}</TableCell>
+                  <TableCell className="space-x-1 whitespace-nowrap text-right">
+                    <ClosingDetail period={period} />
+                    {c.status === "draft" && (
+                      <>
+                        <ActionButton
+                          label="Calculer"
+                          title={`Calculer ${period}`}
+                          action="compute_closing"
+                          fixed={{ period }}
+                          fields={COMPUTE_FIELDS}
+                        />
+                        <ActionButton
+                          label="Valider"
+                          title={`Valider ${period}`}
+                          action="validate_closing"
+                          fixed={{ period }}
+                          fields={[
+                            { name: "anomalyComment", label: "Commentaire", type: "textarea" },
+                          ]}
+                        />
+                      </>
+                    )}
+                    {c.status === "validated" && (
+                      <>
+                        <ActionButton
+                          label="Repasser en brouillon"
+                          title=""
+                          action="reset_closing"
+                          fixed={{ period }}
+                          fields={[]}
+                          variant="ghost"
+                        />
+                        <ActionButton
+                          label="Publier"
+                          title={`Publier ${period}`}
+                          description="Émet les parts aux souscripteurs dans le registre. Irréversible."
+                          action="publish_closing"
+                          fixed={{ period }}
+                          fields={[
+                            { name: "documentReference", label: "Référence de l'arrêté NAV" },
+                          ]}
+                          variant="default"
+                          confirm={`Publier définitivement la clôture ${period} ?`}
+                        />
+                      </>
+                    )}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </Loading>
+    </Section>
+  );
+}
+
+function RegisterTab() {
+  const register = useDcaQuery<Row>("get_register");
+  const r = register.data ?? {};
+  const gap = Number(r.inv3Gap ?? 0);
+  return (
+    <div className="space-y-4">
+      <Section
+        title="Détenteurs"
+        description={`Total registre ${num(r.totalUnits, 6)} parts · dernière clôture publiée ${month(r.latestPublished?.period)} : ${num(r.latestPublished?.unitsClose, 6)} parts`}
+      >
+        <Loading loading={register.isLoading} error={register.error}>
+          {Math.abs(gap) > 0.000001 && (
+            <p className="text-destructive mb-2 text-sm">
+              INV-3 : écart registre / clôture de {num(gap, 6)} parts.
+            </p>
+          )}
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Détenteur</TableHead>
+                <TableHead className="text-right">Parts</TableHead>
+                <TableHead className="text-right">Valeur</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {((r.holders ?? []) as Row[]).map((h) => (
+                <TableRow key={h.userId ?? "none"}>
+                  <TableCell>
+                    {h.userId ? h.name : <span className="text-destructive">Non attribuées</span>}
+                  </TableCell>
+                  <TableCell className="text-right font-mono">{num(h.units, 6)}</TableCell>
+                  <TableCell className="text-right">{gbp(h.valueGbp)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Loading>
+      </Section>
+      <Section
+        title="Mouvements de parts"
+        description="Registre en écriture seule : une erreur se corrige par contrepassation."
+      >
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Mois</TableHead>
+              <TableHead>Détenteur</TableHead>
+              <TableHead>Sens</TableHead>
+              <TableHead className="text-right">GBP</TableHead>
+              <TableHead className="text-right">Prix</TableHead>
+              <TableHead className="text-right">Parts</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {((r.lines ?? []) as Row[]).length === 0 && <Empty cols={7} />}
+            {((r.lines ?? []) as Row[]).map((l) => (
+              <TableRow key={l.id}>
+                <TableCell>{month(l.period)}</TableCell>
+                <TableCell>
+                  {l.userId ? l.name : <span className="text-destructive">Non attribuée</span>}
+                </TableCell>
+                <TableCell>
+                  {l.direction}
+                  {l.reason && <div className="text-muted-foreground text-xs">{l.reason}</div>}
+                </TableCell>
+                <TableCell className="text-right">{gbp(l.amountGbp)}</TableCell>
+                <TableCell className="text-right">{gbp(l.price)}</TableCell>
+                <TableCell className="text-right font-mono">{num(l.units, 6)}</TableCell>
+                <TableCell className="space-x-1 whitespace-nowrap text-right">
+                  {!l.userId && (
+                    <ActionButton
+                      label="Attribuer"
+                      title="Attribuer les parts"
+                      action="attribute_units"
+                      fixed={{ ledgerId: l.id }}
+                      fields={[
+                        {
+                          name: "userId",
+                          label: "Actionnaire",
+                          type: "shareholder",
+                          required: true,
+                        },
+                      ]}
+                    />
+                  )}
+                  {!l.reversesId && (
+                    <ActionButton
+                      label="Contrepasser"
+                      title="Contrepasser la ligne"
+                      action="reverse_unit_entry"
+                      fixed={{ ledgerId: l.id }}
+                      fields={[
+                        { name: "reason", label: "Motif", type: "textarea", required: true },
+                        { name: "reassignToUserId", label: "Réattribuer à", type: "shareholder" },
+                      ]}
+                      variant="ghost"
+                      confirm="Créer une écriture de contrepassation ?"
+                    />
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Section>
+    </div>
+  );
+}
+
+function ChargesTab() {
+  const charges = useDcaQuery<Row[]>("list_charges");
+  const flows = useDcaQuery<Row[]>("list_internal_flows");
+  return (
+    <div className="space-y-4">
+      <Section
+        title="Charges"
+        actions={
+          <ActionButton
+            label="Ajouter une charge"
+            title="Charge du programme"
+            action="record_charge"
+            fields={CHARGE_FIELDS}
+            variant="default"
+          />
+        }
+      >
+        <Loading loading={charges.isLoading} error={charges.error}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Mois</TableHead>
+                <TableHead>Libellé</TableHead>
+                <TableHead className="text-right">Montant</TableHead>
+                <TableHead className="text-right">GBP</TableHead>
+                <TableHead>Imputation</TableHead>
+                <TableHead>Créance</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(charges.data ?? []).length === 0 && <Empty cols={7} />}
+              {(charges.data ?? []).map((c) => (
+                <TableRow key={c.id}>
+                  <TableCell>{month(c.period)}</TableCell>
+                  <TableCell>
+                    {c.label}
+                    {c.decision && (
+                      <div className="text-muted-foreground text-xs">{c.decision}</div>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {num(c.amount)} {c.currency}
+                  </TableCell>
+                  <TableCell className="text-right">{gbp(c.amount_gbp)}</TableCell>
+                  <TableCell>{c.allocation}</TableCell>
+                  <TableCell>
+                    <StatusBadge
+                      value={c.receivable_status === "not_applicable" ? null : c.receivable_status}
+                    />{" "}
+                    {c.receivable_gbp != null &&
+                      c.receivable_status !== "not_applicable" &&
+                      gbp(c.receivable_gbp)}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <ActionButton
+                      label="Modifier"
+                      title="Modifier la charge"
+                      action="update_charge"
+                      fixed={{ chargeId: c.id }}
+                      initial={{
+                        receivableStatus: c.receivable_status,
+                        receivableGbp: c.receivable_gbp,
+                        decision: c.decision,
+                        notes: c.notes,
+                      }}
+                      fields={[
+                        {
+                          name: "receivableStatus",
+                          label: "Créance",
+                          type: "select",
+                          options: ["not_applicable", "open", "settled", "impaired"],
+                        },
+                        { name: "receivableGbp", label: "Créance GBP", type: "number" },
+                        { name: "decision", label: "Décision" },
+                        { name: "notes", label: "Notes", type: "textarea" },
+                      ]}
+                      variant="ghost"
+                    />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Loading>
+      </Section>
+      <Section
+        title="Flux internes"
+        description="Transferts entre poches et leurs coûts."
+        actions={
+          <ActionButton
+            label="Ajouter un flux"
+            title="Flux interne"
+            action="record_internal_flow"
+            fields={FLOW_FIELDS}
+            variant="default"
+          />
+        }
+      >
+        <Loading loading={flows.isLoading} error={flows.error}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Mois</TableHead>
+                <TableHead>De → Vers</TableHead>
+                <TableHead className="text-right">Montant</TableHead>
+                <TableHead className="text-right">Frais GBP</TableHead>
+                <TableHead>Justification</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(flows.data ?? []).length === 0 && <Empty cols={6} />}
+              {(flows.data ?? []).map((f) => (
+                <TableRow key={f.id}>
+                  <TableCell>{month(f.period)}</TableCell>
+                  <TableCell>
+                    {f.from_pocket} → {f.to_pocket}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {num(f.amount)} {f.currency}
+                  </TableCell>
+                  <TableCell className="text-right">{gbp(f.fees_gbp)}</TableCell>
+                  <TableCell className="max-w-xs truncate">
+                    {f.justification ?? <span className="text-destructive">À justifier</span>}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <ActionButton
+                      label="Modifier"
+                      title="Modifier le flux"
+                      action="update_internal_flow"
+                      fixed={{ flowId: f.id }}
+                      initial={{
+                        justification: f.justification,
+                        flowDate: f.flow_date,
+                        notes: f.notes,
+                      }}
+                      fields={[
+                        { name: "justification", label: "Justification", type: "textarea" },
+                        { name: "flowDate", label: "Date", type: "date" },
+                        { name: "notes", label: "Notes", type: "textarea" },
+                      ]}
+                      variant="ghost"
+                    />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Loading>
+      </Section>
+    </div>
+  );
+}
+
+function PocketsTab() {
+  const pockets = useDcaQuery<Row[]>("list_pockets");
+  return (
+    <Section
+      title="Poches"
+      description="Sous-portefeuilles composant l'actif du programme (INV-2)."
+      actions={
+        <ActionButton
+          label="Ajouter une poche"
+          title="Poche"
+          action="upsert_pocket"
+          fields={POCKET_FIELDS}
+          variant="default"
+        />
+      }
+    >
+      <Loading loading={pockets.isLoading} error={pockets.error}>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Poche</TableHead>
+              <TableHead>Devise</TableHead>
+              <TableHead>Source</TableHead>
+              <TableHead>Dernière valorisation</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {(pockets.data ?? []).length === 0 && <Empty cols={5} />}
+            {(pockets.data ?? []).map((p) => (
+              <TableRow key={p.code}>
+                <TableCell>
+                  <div className="font-medium">{p.label}</div>
+                  <div className="text-muted-foreground font-mono text-xs">
+                    {p.code}
+                    {!p.in_operational_scope && " · hors périmètre"}
+                  </div>
+                </TableCell>
+                <TableCell>{p.native_currency}</TableCell>
+                <TableCell className="text-xs">
+                  {p.source_quality}
+                  {p.valuation_source && (
+                    <div className="text-muted-foreground">{p.valuation_source}</div>
+                  )}
+                </TableCell>
+                <TableCell>
+                  {p.latestValuation
+                    ? `${gbp(p.latestValuation.value_gbp)} (${month(p.latestValuation.period)})`
+                    : "—"}
+                </TableCell>
+                <TableCell className="text-right">
+                  <ActionButton
+                    label="Modifier"
+                    title="Poche"
+                    action="upsert_pocket"
+                    fields={POCKET_FIELDS}
+                    initial={{
+                      code: p.code,
+                      label: p.label,
+                      nativeCurrency: p.native_currency,
+                      valuationSource: p.valuation_source,
+                      sourceQuality: p.source_quality,
+                      inOperationalScope: p.in_operational_scope,
+                      sortOrder: p.sort_order,
+                    }}
+                    variant="ghost"
+                  />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Loading>
+    </Section>
+  );
+}
+
+export function ShareholderDcaView() {
+  return (
+    <Tabs defaultValue="overview" className="space-y-4">
+      <TabsList className="flex h-auto flex-wrap justify-start">
+        <TabsTrigger value="overview">Synthèse</TabsTrigger>
+        <TabsTrigger value="subscribers">Souscripteurs</TabsTrigger>
+        <TabsTrigger value="payments">Paiements</TabsTrigger>
+        <TabsTrigger value="closings">Clôtures</TabsTrigger>
+        <TabsTrigger value="register">Registre</TabsTrigger>
+        <TabsTrigger value="charges">Charges & flux</TabsTrigger>
+        <TabsTrigger value="pockets">Poches</TabsTrigger>
+      </TabsList>
+      <TabsContent value="overview">
+        <OverviewTab />
+      </TabsContent>
+      <TabsContent value="subscribers">
+        <SubscribersTab />
+      </TabsContent>
+      <TabsContent value="payments">
+        <PaymentsTab />
+      </TabsContent>
+      <TabsContent value="closings">
+        <ClosingsTab />
+      </TabsContent>
+      <TabsContent value="register">
+        <RegisterTab />
+      </TabsContent>
+      <TabsContent value="charges">
+        <ChargesTab />
+      </TabsContent>
+      <TabsContent value="pockets">
+        <PocketsTab />
+      </TabsContent>
+    </Tabs>
+  );
+}

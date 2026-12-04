@@ -44,7 +44,9 @@ const MAX_LOGGED_ARGUMENT_BYTES: usize = 8 * 1024;
 const INSTRUCTIONS: &str = "Orus is the portfolio management system of the fund. \
 Use get_accounts first to obtain account ids. Amounts are in the account currency unless stated. \
 Tools prefixed with ibkr_ are relayed to Interactive Brokers. \
-Write tools (activities, accounts, assets, manual quotes, syncs, imports, IBKR orders) need a WRITE key.";
+Tools prefixed with dca_ run the DCA programme of the shareholders module: start with dca_get_overview, \
+then dca_find_shareholders for userIds; closings go compute -> validate -> publish (publication is irreversible). \
+Write tools (activities, accounts, assets, manual quotes, syncs, imports, IBKR orders, DCA changes) need a WRITE key.";
 
 /// Public MCP endpoint: authenticated by its own API keys, not by the session JWT.
 pub fn router() -> Router<Arc<AppState>> {
@@ -529,6 +531,11 @@ fn is_read_only_ibkr_tool(name: &str) -> bool {
 }
 
 fn is_write_tool(name: &str) -> bool {
+    if let Some(dca_name) = name.strip_prefix(super::dca::MCP_PREFIX) {
+        if let Some(action) = super::dca::find_action(dca_name) {
+            return action.write;
+        }
+    }
     match name.strip_prefix(IBKR_TOOL_PREFIX) {
         Some(ibkr_name) => !is_read_only_ibkr_tool(ibkr_name),
         None => native_write_tools()
@@ -549,6 +556,18 @@ async fn list_tools(state: &Arc<AppState>, key: &McpApiKey) -> Vec<Value> {
     if can_write {
         tools.extend(native_write_tools());
     }
+    tools.extend(
+        super::dca::actions()
+            .into_iter()
+            .filter(|action| can_write || !action.write)
+            .map(|action| {
+                tool(
+                    &format!("{}{}", super::dca::MCP_PREFIX, action.name),
+                    &format!("[DCA] {}", action.description),
+                    action.schema,
+                )
+            }),
+    );
 
     match ibkr_tools(state).await {
         Ok(ibkr) => tools.extend(ibkr.into_iter().filter_map(|mut t| {
@@ -602,6 +621,17 @@ async fn call_tool(
     let started = Instant::now();
     let outcome = if is_write_tool(name) && key.scope != SCOPE_WRITE {
         Some(Err(format!("The API key '{}' is read-only: {name} needs a WRITE key", key.name)))
+    } else if let Some(action) = name
+        .strip_prefix(super::dca::MCP_PREFIX)
+        .and_then(super::dca::find_action)
+    {
+        let actor = format!("mcp:{}", key.name);
+        Some(
+            super::dca::run_action(state, action.name, arguments.clone(), &actor)
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(ok_json),
+        )
     } else {
         run_tool(state, name, arguments.clone()).await
     };
@@ -885,6 +915,9 @@ mod tests {
         }
         assert!(!is_write_tool("get_holdings"));
         assert!(!is_write_tool("get_private_debt_schedule"));
+        assert!(!is_write_tool("dca_get_alerts"));
+        assert!(is_write_tool("dca_publish_closing"));
+        assert!(is_write_tool("dca_record_payment"));
     }
 
     #[test]
