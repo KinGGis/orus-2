@@ -1,8 +1,12 @@
+import { usePermissions } from "@/features/orus-integration/admin-hooks";
 import { ApplicationShell } from "@wealthfolio/ui";
 import { Icons } from "@wealthfolio/ui/components/ui/icons";
 import { Separator } from "@wealthfolio/ui/components/ui/separator";
-import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { SidebarNav } from "./sidebar-nav";
+
+// Sections reserved to operational roles ("settings:edit" in the admin permission matrix)
+const OPERATIONAL_SECTIONS = ["Portfolio", "Data", "Connections", "Extensions", "Orus Modules"];
 
 const settingsSections = [
   {
@@ -148,22 +152,35 @@ const settingsSections = [
       },
     ],
   },
-  {
-    title: "About",
-    items: [
-      {
-        title: "About",
-        href: "about",
-        subtitle: "Application information",
-        icon: <Icons.InfoCircle className="size-5" />,
-      },
-    ],
-  },
 ];
 
 export default function SettingsLayout() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { hasPermission, loading: permissionsLoading } = usePermissions();
+  const canManageOperations = !permissionsLoading && hasPermission("settings", "edit");
+
+  const visibleSections = settingsSections.filter(
+    (section) => canManageOperations || !OPERATIONAL_SECTIONS.includes(section.title),
+  );
+
+  const settingsPath = location.pathname.replace(/^\/settings\/?/, "");
+  const isOperationalPage = settingsSections
+    .filter((section) => OPERATIONAL_SECTIONS.includes(section.title))
+    .some((section) =>
+      section.items.some(
+        (item) => settingsPath === item.href || settingsPath.startsWith(`${item.href}/`),
+      ),
+    );
+
+  const content =
+    isOperationalPage && !canManageOperations ? (
+      permissionsLoading ? null : (
+        <Navigate to="/settings/general" replace />
+      )
+    ) : (
+      <Outlet />
+    );
 
   // Check if we're on the main settings page (mobile) or a specific setting page
   const isMainSettingsPage =
@@ -183,7 +200,7 @@ export default function SettingsLayout() {
               </div>
             </div>
             <div className="space-y-6 p-3 pb-[calc(var(--mobile-nav-ui-height)+max(var(--mobile-nav-gap),env(safe-area-inset-bottom)))] lg:p-4 lg:pb-4">
-              {settingsSections.map((section) => (
+              {visibleSections.map((section) => (
                 <div key={section.title} className="space-y-3">
                   <div className="text-muted-foreground px-2 text-xs font-semibold uppercase tracking-widest">
                     {section.title}
@@ -221,7 +238,7 @@ export default function SettingsLayout() {
           <div className="scan-hide-target pt-safe w-full max-w-full overflow-x-hidden">
             <div className="w-full max-w-full overflow-x-hidden scroll-smooth">
               <div className="p-2 pb-[calc(var(--mobile-nav-ui-height)+max(var(--mobile-nav-gap),env(safe-area-inset-bottom)))] lg:p-4 lg:pb-4">
-                <Outlet />
+                {content}
               </div>
             </div>
           </div>
@@ -238,7 +255,7 @@ export default function SettingsLayout() {
           <div className="flex gap-10">
             <aside className="hidden w-[240px] shrink-0 lg:sticky lg:top-24 lg:flex lg:flex-col lg:self-start">
               <div className="space-y-6">
-                {settingsSections.map((section) => (
+                {visibleSections.map((section) => (
                   <div key={section.title} className="space-y-2">
                     <div className="text-muted-foreground pl-2 text-sm font-light uppercase tracking-widest">
                       {section.title}
@@ -248,9 +265,7 @@ export default function SettingsLayout() {
                 ))}
               </div>
             </aside>
-            <div className="mb-8 min-w-0 flex-1">
-              <Outlet />
-            </div>
+            <div className="mb-8 min-w-0 flex-1">{content}</div>
           </div>
         </div>
       </div>

@@ -3,15 +3,13 @@ import { MobileLoadingIndicator } from "@/components/mobile-loading-indicator";
 import { Toaster } from "@/components/sonner";
 import { UpdateDialog } from "@/components/update-dialog";
 import { PortfolioSyncProvider } from "@/context/portfolio-sync-context";
-import { useOrusAuth } from "@/features/orus-integration/orus-auth-context";
 import useNavigationEventListener from "@/hooks/use-navigation-event-listener";
 import { useIsMobileViewport, usePlatform } from "@/hooks/use-platform";
-import { useSettings } from "@/hooks/use-settings";
 import { cn } from "@/lib/utils";
 import { MobileNavigationContainer } from "@/pages/layouts/mobile-navigation-container";
 import useGlobalEventListener from "@/use-global-event-listener";
 import { ApplicationShell, ErrorBoundary, PageScrollContainer } from "@wealthfolio/ui";
-import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { Outlet, useLocation } from "react-router-dom";
 import { useNavigation } from "./navigation/app-navigation";
 import { AppSidebar } from "./navigation/app-sidebar";
 import { FloatingNavigationBar } from "./navigation/floating-navigation-bar";
@@ -19,8 +17,6 @@ import { MobileNavBar } from "./navigation/mobile-navbar";
 import { NavigationModeProvider, useNavigationMode } from "./navigation/navigation-mode-context";
 
 const AppLayoutContent = () => {
-  const { data: settings, isLoading: isSettingsLoading } = useSettings();
-  const { profile, loading: isOrusAuthLoading } = useOrusAuth();
   const location = useLocation();
   const navigation = useNavigation();
   const { isMobile } = usePlatform();
@@ -38,15 +34,6 @@ const AppLayoutContent = () => {
 
   useGlobalEventListener();
   useNavigationEventListener();
-
-  if (isSettingsLoading || isOrusAuthLoading) return null;
-
-  const needsInstanceOnboarding = !settings?.onboardingCompleted;
-  const needsUserOnboarding = !!profile && !profile.onboarding_completed;
-
-  if ((needsInstanceOnboarding || needsUserOnboarding) && location.pathname !== "/onboarding") {
-    return <Navigate to="/onboarding" />;
-  }
 
   return (
     <ErrorBoundary>
