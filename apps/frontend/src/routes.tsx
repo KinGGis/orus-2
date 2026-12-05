@@ -1,8 +1,7 @@
 import { Suspense, useEffect, useState } from "react";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 
 import { AppLayout } from "@/pages/layouts/app-layout";
-import { OnboardingLayout } from "@/pages/layouts/onboarding-layout";
 import SettingsLayout from "@/pages/settings/settings-layout";
 
 import { getDynamicRoutes, subscribeToNavigationUpdates } from "@/addons/addons-runtime-context";
@@ -26,8 +25,6 @@ import AiAssistantPage from "./pages/ai-assistant/ai-assistant-page";
 import AssetProfilePage from "./pages/asset/asset-profile-page";
 import HealthPage from "./pages/health/health-page";
 import HoldingsInsightsPage from "./pages/holdings/holdings-insights-page";
-import OnboardingPage from "./pages/onboarding/onboarding-page";
-import AboutSettingsPage from "./pages/settings/about/about-page";
 import AddonSettingsPage from "./pages/settings/addons/addon-settings";
 import AiProvidersPage from "./pages/settings/ai-providers/ai-providers-page";
 import McpSettingsPage from "./pages/settings/mcp/mcp-settings-page";
@@ -119,17 +116,8 @@ export function AppRoutes() {
           }
         />
 
-        {/* Onboarding with dedicated layout */}
-        <Route path="/onboarding" element={<OnboardingLayout />}>
-          <Route
-            index
-            element={
-              <OrusAuthGuard>
-                <OnboardingPage />
-              </OrusAuthGuard>
-            }
-          />
-        </Route>
+        {/* Onboarding disabled: a custom Orus onboarding will replace it */}
+        <Route path="/onboarding" element={<Navigate to="/" replace />} />
 
         {/* Main app with sidebar */}
         <Route
@@ -187,7 +175,7 @@ export function AppRoutes() {
             <Route path="accounts" element={<SettingsAccountsPage />} />
             <Route path="goals" element={<SettingsGoalsPage />} />
             <Route path="appearance" element={<SettingsAppearancePage />} />
-            <Route path="about" element={<AboutSettingsPage />} />
+            <Route path="about" element={<Navigate to="/settings" replace />} />
             <Route path="exports" element={<ExportSettingsPage />} />
             <Route path="contribution-limits" element={<ContributionLimitPage />} />
             <Route path="market-data" element={<MarketDataSettingsPage />} />
