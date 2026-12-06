@@ -128,6 +128,7 @@ impl HoldingsService {
                             notes: asset.notes.clone(),
                             pricing_mode: asset.quote_mode.as_db_str().to_string(),
                             preferred_provider: asset.preferred_provider(),
+                            instrument_type: asset.instrument_type.clone(),
                             classifications: None,
                         };
 
@@ -222,6 +223,7 @@ impl HoldingsService {
                 notes: None,
                 pricing_mode: "MANUAL".to_string(),
                 preferred_provider: None,
+                instrument_type: None,
                 classifications: None,
             };
 
@@ -577,6 +579,7 @@ impl HoldingsServiceTrait for HoldingsService {
                 notes: asset.notes.clone(),
                 pricing_mode: asset.quote_mode.as_db_str().to_string(),
                 preferred_provider: asset.preferred_provider(),
+                instrument_type: asset.instrument_type.clone(),
                 classifications: None,
             };
 
@@ -694,6 +697,7 @@ mod tests {
                 notes: None,
                 pricing_mode: "MARKET".to_string(),
                 preferred_provider: None,
+                instrument_type: None,
                 classifications: None,
             }),
             asset_kind: None,

@@ -1,9 +1,12 @@
 //! Holdings tool - fetch portfolio holdings using rig-core Tool trait.
 
+use chrono::NaiveDate;
 use rig::{completion::ToolDefinition, tool::Tool};
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use wealthfolio_core::assets::InstrumentType;
+use wealthfolio_core::holdings::{HoldingType, Instrument};
 
 use super::constants::MAX_HOLDINGS;
 use crate::env::AiEnvironment;
@@ -52,6 +55,36 @@ pub struct HoldingDto {
     pub day_change_pct: Option<f64>,
     pub weight: f64,
     pub currency: String,
+    /// Date of the price used to value the holding.
+    pub price_date: String,
+    /// "OK", or "SOURCE_PERIMEE" when a market price is older than allowed.
+    pub price_status: String,
+}
+
+/// A market price older than this is stale. Crypto trades every day; other
+/// markets get room for weekends and bank holidays.
+const MAX_CRYPTO_PRICE_AGE_DAYS: i64 = 1;
+const MAX_MARKET_PRICE_AGE_DAYS: i64 = 4;
+const PRICE_OK: &str = "OK";
+const PRICE_STALE: &str = "SOURCE_PERIMEE";
+
+fn price_is_stale(
+    price_date: NaiveDate,
+    today: NaiveDate,
+    instrument: Option<&Instrument>,
+) -> bool {
+    let Some(instrument) = instrument else {
+        return false;
+    };
+    if instrument.pricing_mode != "MARKET" {
+        return false;
+    }
+    let max_age = if instrument.instrument_type == Some(InstrumentType::Crypto) {
+        MAX_CRYPTO_PRICE_AGE_DAYS
+    } else {
+        MAX_MARKET_PRICE_AGE_DAYS
+    };
+    (today - price_date).num_days() > max_age
 }
 
 /// Output envelope for holdings tool.
@@ -59,7 +92,14 @@ pub struct HoldingDto {
 #[serde(rename_all = "camelCase")]
 pub struct GetHoldingsOutput {
     pub holdings: Vec<HoldingDto>,
+    /// Securities and alternative assets, across all holdings (not only the returned ones).
+    pub securities_value: f64,
+    /// Cash balances, all currencies, in the base currency.
+    pub cash_value: f64,
+    /// securitiesValue + cashValue.
     pub total_value: f64,
+    /// True when at least one holding is valued with a stale market price.
+    pub stale_prices: bool,
     pub currency: String,
     pub account_scope: String,
     /// View mode requested: "table", "treemap", or "both"
@@ -105,7 +145,7 @@ impl<E: AiEnvironment + 'static> Tool for GetHoldingsTool<E> {
     async fn definition(&self, _prompt: String) -> ToolDefinition {
         ToolDefinition {
             name: Self::NAME.to_string(),
-            description: "Get portfolio holdings for an account or all accounts. Returns symbol, quantity, market value, cost basis, and gain/loss for each holding. Use account_id='TOTAL' for aggregate holdings across all accounts. Use viewMode to control display: 'treemap' for visual composition chart with daily performance, 'table' for detailed list, or 'both' to show both views.".to_string(),
+            description: "Get portfolio holdings for an account or all accounts. Returns symbol, quantity, market value, cost basis, and gain/loss for each security or alternative asset; cash is not listed but is included in the totals. Totals: securitiesValue (all non-cash holdings), cashValue (all cash balances) and totalValue = securitiesValue + cashValue, all in the base currency. Each holding carries priceDate (date of the price used) and priceStatus: 'OK', or 'SOURCE_PERIMEE' when its market price is older than allowed (1 day for crypto, 4 days otherwise); stale holdings have dayChangePct null and the envelope sets stalePrices true. Do not use stale values for a NAV or a limit check. Use account_id='TOTAL' for aggregate holdings across all accounts. Use viewMode to control display: 'treemap' for visual composition chart with daily performance, 'table' for detailed list, or 'both' to show both views.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -148,12 +188,25 @@ impl<E: AiEnvironment + 'static> Tool for GetHoldingsTool<E> {
         let account_names: HashMap<String, String> =
             accounts.into_iter().map(|a| (a.id, a.name)).collect();
 
-        let original_count = holdings.len();
+        let today = chrono::Utc::now().date_naive();
 
-        // Convert to DTOs, filtering out cash positions, and apply limit
-        let holdings_dto: Vec<HoldingDto> = holdings
+        // Cash is reported as a total, not as holdings; values are summed over
+        // every holding so truncation never shrinks the totals.
+        let (cash, securities): (Vec<_>, Vec<_>) = holdings
             .into_iter()
-            .filter(|h| h.holding_type != wealthfolio_core::holdings::HoldingType::Cash)
+            .partition(|h| h.holding_type == HoldingType::Cash);
+        let cash_value: f64 = cash
+            .iter()
+            .map(|h| h.market_value.base.to_f64().unwrap_or(0.0))
+            .sum();
+        let securities_value: f64 = securities
+            .iter()
+            .map(|h| h.market_value.base.to_f64().unwrap_or(0.0))
+            .sum();
+        let original_count = securities.len();
+
+        let holdings_dto: Vec<HoldingDto> = securities
+            .into_iter()
             .take(MAX_HOLDINGS)
             .map(|h| {
                 // Extract symbol and name from instrument
@@ -165,15 +218,17 @@ impl<E: AiEnvironment + 'static> Tool for GetHoldingsTool<E> {
 
                 // Convert HoldingType enum to string
                 let holding_type = match h.holding_type {
-                    wealthfolio_core::holdings::HoldingType::Cash => "Cash",
-                    wealthfolio_core::holdings::HoldingType::Security => "Security",
-                    wealthfolio_core::holdings::HoldingType::AlternativeAsset => "AlternativeAsset",
+                    HoldingType::Cash => "Cash",
+                    HoldingType::Security => "Security",
+                    HoldingType::AlternativeAsset => "AlternativeAsset",
                 };
 
                 let account = account_names
                     .get(&h.account_id)
                     .cloned()
                     .unwrap_or_else(|| h.account_id.clone());
+
+                let stale = price_is_stale(h.as_of_date, today, h.instrument.as_ref());
 
                 HoldingDto {
                     account,
@@ -184,20 +239,30 @@ impl<E: AiEnvironment + 'static> Tool for GetHoldingsTool<E> {
                     market_value_base: h.market_value.base.to_f64().unwrap_or(0.0),
                     cost_basis_base: h.cost_basis.as_ref().and_then(|c| c.base.to_f64()),
                     unrealized_gain_pct: h.unrealized_gain_pct.and_then(|d| d.to_f64()),
-                    day_change_pct: h.day_change_pct.and_then(|d| d.to_f64()),
+                    // A day change measured between two old quotes is not today's change.
+                    day_change_pct: if stale {
+                        None
+                    } else {
+                        h.day_change_pct.and_then(|d| d.to_f64())
+                    },
                     weight: h.weight.to_f64().unwrap_or(0.0),
                     currency: h.local_currency,
+                    price_date: h.as_of_date.to_string(),
+                    price_status: if stale { PRICE_STALE } else { PRICE_OK }.to_string(),
                 }
             })
             .collect();
 
         let returned_count = holdings_dto.len();
-        let total_value: f64 = holdings_dto.iter().map(|h| h.market_value_base).sum();
         let truncated = original_count > returned_count;
+        let stale_prices = holdings_dto.iter().any(|h| h.price_status == PRICE_STALE);
 
         Ok(GetHoldingsOutput {
             holdings: holdings_dto,
-            total_value,
+            securities_value,
+            cash_value,
+            total_value: securities_value + cash_value,
+            stale_prices,
             currency: self.base_currency.clone(),
             account_scope: account_id.clone(),
             view_mode: args.view_mode.clone(),
@@ -215,6 +280,40 @@ impl<E: AiEnvironment + 'static> Tool for GetHoldingsTool<E> {
 mod tests {
     use super::*;
     use crate::env::test_env::MockEnvironment;
+
+    fn instrument(pricing_mode: &str, instrument_type: Option<InstrumentType>) -> Instrument {
+        Instrument {
+            id: "X".to_string(),
+            symbol: "X".to_string(),
+            name: None,
+            currency: "USD".to_string(),
+            notes: None,
+            pricing_mode: pricing_mode.to_string(),
+            preferred_provider: None,
+            instrument_type,
+            classifications: None,
+        }
+    }
+
+    #[test]
+    fn stale_price_threshold_depends_on_instrument() {
+        let sunday = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+        let friday = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        let crypto = instrument("MARKET", Some(InstrumentType::Crypto));
+        let equity = instrument("MARKET", Some(InstrumentType::Equity));
+        let manual = instrument("MANUAL", Some(InstrumentType::Crypto));
+
+        assert!(price_is_stale(friday, sunday, Some(&crypto)));
+        assert!(!price_is_stale(sunday, sunday, Some(&crypto)));
+        assert!(!price_is_stale(friday, sunday, Some(&equity)));
+        assert!(price_is_stale(
+            NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+            sunday,
+            Some(&equity)
+        ));
+        assert!(!price_is_stale(friday, sunday, Some(&manual)));
+        assert!(!price_is_stale(friday, sunday, None));
+    }
 
     #[tokio::test]
     async fn test_get_holdings_tool() {

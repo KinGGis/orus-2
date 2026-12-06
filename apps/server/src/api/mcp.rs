@@ -335,7 +335,13 @@ fn native_write_tools() -> Vec<Value> {
         tool(
             "create_activity",
             "Record an activity (trade, cash movement, income, fee…) in an account. \
-             Holdings and valuations are recalculated automatically.",
+             DEPOSIT, WITHDRAWAL, transfers and a CREDIT of subtype BONUS change the net \
+             contribution (flows); FEE, TAX, INTEREST, DIVIDEND, other CREDITs and a cash \
+             ADJUSTMENT are value changes, not flows. \
+             A cash ADJUSTMENT (no symbol) takes a signed amount: positive for a gain, negative \
+             for a loss. The call waits for holdings and valuations to be rebuilt; if \
+             rebuildPending is true in the response, the rebuild is still running and reads may \
+             be incomplete until it finishes.",
             json!({
                 "type": "object",
                 "properties": activity_properties,
@@ -401,7 +407,8 @@ fn native_write_tools() -> Vec<Value> {
         tool(
             "save_activities",
             "Create, update and delete many activities in one call. Updates must be complete activities. \
-             Entries that fail are listed in errors; the others are saved.",
+             The batch is atomic: if any entry is invalid, nothing is saved and errors lists the \
+             causes. Waits for the rebuild like create_activity (see rebuildPending).",
             json!({
                 "type": "object",
                 "properties": {
@@ -446,8 +453,8 @@ fn native_write_tools() -> Vec<Value> {
         ),
         tool(
             "set_manual_quote",
-            "Record or replace the manual price of an asset on a date. Valuations are then rebuilt \
-             in the background. open/high/low default to close.",
+            "Record or replace the manual price of an asset on a date. Waits for valuations to be \
+             rebuilt (see rebuildPending). open/high/low default to close.",
             json!({
                 "type": "object",
                 "properties": {
@@ -471,7 +478,8 @@ fn native_write_tools() -> Vec<Value> {
         ),
         tool(
             "recalculate_portfolio",
-            "Rebuild the full portfolio history (snapshots, valuations, performance). Runs in the background.",
+            "Rebuild the full portfolio history (snapshots, valuations, performance). Waits up to \
+             30 seconds; rebuildPending true means it is still running.",
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
@@ -639,6 +647,17 @@ async fn call_tool(
         run_tool(state, name, arguments.clone()).await
     };
     let outcome = outcome?;
+    let outcome = match outcome {
+        Ok(result) => {
+            let pending = if is_write_tool(name) && waits_for_rebuild(name) {
+                wait_for_rebuild().await
+            } else {
+                crate::domain_events::rebuild_pending()
+            };
+            Ok(with_rebuild_status(result, pending))
+        }
+        Err(message) => Err(message),
+    };
 
     let entry = NewMcpAuditEntry {
         key_id: Some(key.id),
@@ -656,6 +675,48 @@ async fn call_tool(
         Ok(result) => result,
         Err(message) => text_result(message, true),
     })
+}
+
+/// Longest a write waits for holdings and valuations to be rebuilt before answering,
+/// kept well under the hosting platform's request timeout.
+const REBUILD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Broker syncs are long and explicitly run in the background.
+fn waits_for_rebuild(name: &str) -> bool {
+    name != "sync_ibkr" && !name.starts_with(IBKR_TOOL_PREFIX)
+}
+
+/// Waits until the rebuild triggered by a write is done. True if it is still running.
+async fn wait_for_rebuild() -> bool {
+    let deadline = Instant::now() + REBUILD_WAIT;
+    while crate::domain_events::rebuild_pending() {
+        if Instant::now() >= deadline {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    false
+}
+
+/// Tells the caller whether holdings and valuations may not reflect the latest writes yet.
+fn with_rebuild_status(mut result: Value, pending: bool) -> Value {
+    let body = result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    if let Some(Value::Object(mut body)) = body {
+        body.insert("rebuildPending".to_string(), Value::Bool(pending));
+        result["content"][0]["text"] = Value::String(json_text(&Value::Object(body)));
+    } else if pending {
+        if let Some(content) = result["content"].as_array_mut() {
+            content.push(json!({
+                "type": "text",
+                "text": "rebuildPending: true. Holdings and valuations are still being rebuilt \
+                         after a recent write; read them again later."
+            }));
+        }
+    }
+    result
 }
 
 fn parse_args<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<T, String> {

@@ -829,6 +829,7 @@ impl HoldingsCalculator {
     /// Handle ADJUSTMENT activity.
     /// Dispatches on subtype:
     /// - OPTION_EXPIRY: removes option lots via FIFO, no cash effect
+    /// - No asset: signed cash change in value, not a flow
     /// - Other/None: no-op (future: RoC basis adjustment, merger/spinoff, etc.)
     fn handle_adjustment(
         &self,
@@ -858,6 +859,13 @@ impl HoldingsCalculator {
                     );
                 }
                 // No cash effect for expiry
+                Ok(())
+            }
+            _ if activity.asset_id.as_deref().unwrap_or("").is_empty() => {
+                // Cash-only change in value (gain if positive, loss if negative).
+                // Deliberately leaves net_contribution untouched: not an external flow.
+                let amount = activity.amount.unwrap_or(Decimal::ZERO);
+                add_cash(state, &activity.currency, amount);
                 Ok(())
             }
             _ => {

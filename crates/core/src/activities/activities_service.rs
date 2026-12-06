@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use crate::accounts::{Account, AccountServiceTrait};
 use crate::activities::activities_constants::{
-    classify_import_activity, is_garbage_symbol, requires_symbol, ImportSymbolDisposition,
-    ACTIVITY_TYPE_TRANSFER_IN, ACTIVITY_TYPE_TRANSFER_OUT,
+    classify_import_activity, is_garbage_symbol, keeps_signed_amount, requires_symbol,
+    ImportSymbolDisposition, ACTIVITY_TYPE_TRANSFER_IN, ACTIVITY_TYPE_TRANSFER_OUT,
 };
 use crate::activities::activities_errors::ActivityError;
 use crate::activities::activities_model::*;
@@ -1202,9 +1202,13 @@ impl ActivityService {
         }
 
         // Normalize amounts to absolute values (direction is determined by activity type)
+        let signed_amount =
+            keeps_signed_amount(&activity.activity_type, resolved_asset_id.is_some());
         activity.quantity = activity.quantity.map(|v| v.abs());
         activity.unit_price = activity.unit_price.map(|v| v.abs());
-        activity.amount = activity.amount.map(|v| v.abs());
+        activity.amount = activity
+            .amount
+            .map(|v| if signed_amount { v } else { v.abs() });
         activity.fee = activity.fee.map(|v| v.abs());
 
         // Normalize minor currency units (e.g., GBp -> GBP) and convert amounts
@@ -1568,9 +1572,13 @@ impl ActivityService {
         }
 
         // Normalize amounts to absolute values (direction is determined by activity type)
+        let signed_amount =
+            keeps_signed_amount(&activity.activity_type, resolved_asset_id.is_some());
         activity.quantity = activity.quantity.map(|v| v.map(|d| d.abs()));
         activity.unit_price = activity.unit_price.map(|v| v.map(|d| d.abs()));
-        activity.amount = activity.amount.map(|v| v.map(|d| d.abs()));
+        activity.amount = activity
+            .amount
+            .map(|v| v.map(|d| if signed_amount { d } else { d.abs() }));
         activity.fee = activity.fee.map(|v| v.map(|d| d.abs()));
 
         // Normalize minor currency units
@@ -3294,9 +3302,13 @@ impl ActivityService {
             }
 
             // Normalize amounts to absolute values (direction is determined by activity type)
+            let signed_amount =
+                keeps_signed_amount(&activity.activity_type, resolved_asset_id.is_some());
             activity.quantity = activity.quantity.map(|v| v.abs());
             activity.unit_price = activity.unit_price.map(|v| v.abs());
-            activity.amount = activity.amount.map(|v| v.abs());
+            activity.amount = activity
+                .amount
+                .map(|v| if signed_amount { v } else { v.abs() });
             activity.fee = activity.fee.map(|v| v.abs());
 
             // Normalize minor currency units (e.g., GBp -> GBP) and convert amounts
