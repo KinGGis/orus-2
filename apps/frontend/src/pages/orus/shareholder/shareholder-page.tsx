@@ -20,6 +20,7 @@ import {
   ShareholderDocumentsView,
   ShareholderProfileView,
   ShareholderDcaView,
+  FundRegisterView,
 } from "./views";
 import { ShareholderAdminPanel } from "./components/shareholder-admin-panel";
 import { DcaUnitsCard } from "./components/dca-units-card";
@@ -65,6 +66,18 @@ const dcaView: SwipablePageView = {
   content: (
     <Suspense fallback={<DashboardLoader />}>
       <ShareholderDcaView />
+    </Suspense>
+  ),
+};
+
+// Fund unit register (initial + DCA holders); its data is served by the "dca"-gated actions
+const registerView: SwipablePageView = {
+  value: "register",
+  label: "Registre",
+  icon: Icons.Users,
+  content: (
+    <Suspense fallback={<DashboardLoader />}>
+      <FundRegisterView />
     </Suspense>
   ),
 };
@@ -127,7 +140,7 @@ function ShareholderUserPage() {
             },
           ]
         : []),
-      ...(showDca ? [dcaView] : []),
+      ...(showDca ? [registerView, dcaView] : []),
     ],
     [participation, showDca, isSubscriber],
   );
@@ -193,7 +206,7 @@ function ShareholderAdminPage() {
           </Suspense>
         ),
       },
-      ...(showDca ? [dcaView] : []),
+      ...(showDca ? [registerView, dcaView] : []),
       {
         value: "admin",
         label: "Administration",

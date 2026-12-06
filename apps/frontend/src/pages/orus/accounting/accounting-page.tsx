@@ -1,13 +1,15 @@
 /**
  * AccountingPage - Main accounting page using SwipablePage layout
- * 2 tabs: Trésorerie (Treasury) and Comptabilité (Accounting with Financial Statements)
+ * Tabs: Trésorerie, Comptabilité, plus the fund-wide Clôtures and Charges & flux (dca permission)
  */
 import { SwipablePage, SwipablePageView } from "@/components/page";
+import { usePermissions } from "@/features/orus-integration";
 import { Card } from "@wealthfolio/ui/components/ui/card";
 import { Skeleton } from "@wealthfolio/ui/components/ui/skeleton";
 import { Icons } from "@wealthfolio/ui";
 import { Suspense, useMemo } from "react";
 
+import { FundChargesView, FundClosingsView } from "../shareholder/views";
 import { AccountingTreasuryView, AccountingOverviewView } from "./views";
 
 // Loading skeleton
@@ -30,6 +32,10 @@ const DashboardLoader = () => (
 );
 
 export default function AccountingPage() {
+  const { canView, loading: permissionsLoading } = usePermissions();
+  // Fund closings and charges are served by the "dca"-gated server actions
+  const showFundViews = !permissionsLoading && canView("dca");
+
   const views: SwipablePageView[] = useMemo(
     () => [
       {
@@ -52,8 +58,32 @@ export default function AccountingPage() {
           </Suspense>
         ),
       },
+      ...(showFundViews
+        ? [
+            {
+              value: "closings",
+              label: "Clôtures",
+              icon: Icons.Calendar,
+              content: (
+                <Suspense fallback={<DashboardLoader />}>
+                  <FundClosingsView />
+                </Suspense>
+              ),
+            },
+            {
+              value: "charges",
+              label: "Charges & flux",
+              icon: Icons.Receipt,
+              content: (
+                <Suspense fallback={<DashboardLoader />}>
+                  <FundChargesView />
+                </Suspense>
+              ),
+            },
+          ]
+        : []),
     ],
-    []
+    [showFundViews],
   );
 
   return <SwipablePage views={views} defaultView="treasury" withPadding={true} />;
