@@ -934,7 +934,7 @@ function ClosingDetail({ period }: { period: string }) {
   );
 }
 
-function ClosingsTab() {
+export function ClosingsTab() {
   const closings = useDcaQuery<Row[]>("list_closings");
   return (
     <Section
@@ -1054,7 +1054,7 @@ function ClosingsTab() {
   );
 }
 
-function RegisterTab() {
+export function RegisterTab() {
   const register = useDcaQuery<Row>("get_register");
   const r = register.data ?? {};
   const gap = Number(r.inv3Gap ?? 0);
@@ -1164,7 +1164,7 @@ function RegisterTab() {
   );
 }
 
-function ChargesTab() {
+export function ChargesTab() {
   const charges = useDcaQuery<Row[]>("list_charges");
   const flows = useDcaQuery<Row[]>("list_internal_flows");
   return (
@@ -2412,9 +2412,6 @@ export function ShareholderDcaView() {
         <TabsTrigger value="overview">Synthèse</TabsTrigger>
         <TabsTrigger value="subscribers">Souscripteurs</TabsTrigger>
         <TabsTrigger value="payments">Paiements</TabsTrigger>
-        <TabsTrigger value="closings">Clôtures</TabsTrigger>
-        <TabsTrigger value="register">Registre</TabsTrigger>
-        <TabsTrigger value="charges">Charges & flux</TabsTrigger>
         <TabsTrigger value="pockets">Poches</TabsTrigger>
         <TabsTrigger value="forecast">Prévisionnel</TabsTrigger>
         <TabsTrigger value="settlement">Règlement</TabsTrigger>
@@ -2428,15 +2425,6 @@ export function ShareholderDcaView() {
       </TabsContent>
       <TabsContent value="payments">
         <PaymentsTab />
-      </TabsContent>
-      <TabsContent value="closings">
-        <ClosingsTab />
-      </TabsContent>
-      <TabsContent value="register">
-        <RegisterTab />
-      </TabsContent>
-      <TabsContent value="charges">
-        <ChargesTab />
       </TabsContent>
       <TabsContent value="pockets">
         <PocketsTab />

@@ -118,6 +118,9 @@ impl DcaRepository {
                  SELECT jsonb_build_object(
                     'fundSharePct', (SELECT round(u.units / NULLIF(n.units_close, 0) * 100, 4)
                         FROM dca_nav_monthly n WHERE n.status = 'published' ORDER BY n.period DESC LIMIT 1),
+                    'fundUnits', (SELECT n.units_close FROM dca_nav_monthly n
+                        WHERE n.status = 'published' AND n.units_close IS NOT NULL
+                        ORDER BY n.period DESC LIMIT 1),
                     'lockupEnd', (SELECT (conversion_date + make_interval(years => lockup_years))::date
                         FROM dca_program ORDER BY created_at LIMIT 1),
                     'conversionDate', (SELECT conversion_date FROM dca_program ORDER BY created_at LIMIT 1),

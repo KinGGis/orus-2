@@ -113,6 +113,8 @@ export interface MyDca {
     documentReference: string | null;
   }[];
   fundSharePct: number | null;
+  /** DCA units outstanding at the latest published closing. */
+  fundUnits: number | null;
   lockupEnd: string | null;
   conversionDate: string | null;
   projection: { computedAt: string; lastMonth: string; scenarios: MyDcaScenario[] } | null;
@@ -151,6 +153,7 @@ export function useMyDca() {
         invested: Number(data.invested),
         price: optionalNumber(data.price),
         fundSharePct: optionalNumber(data.fundSharePct),
+        fundUnits: optionalNumber(data.fundUnits),
         lines: data.lines ?? [],
         payments: data.payments ?? [],
         closings: data.closings ?? [],
