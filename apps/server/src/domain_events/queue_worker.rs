@@ -79,6 +79,7 @@ pub async fn event_queue_worker(
                             if !pending_events.is_empty() {
                                 is_processing.store(true, Ordering::SeqCst);
                                 process_event_batch(&pending_events, deps.clone()).await;
+                                super::work_done(pending_events.len());
                                 is_processing.store(false, Ordering::SeqCst);
                             }
                             tracing::info!("Domain event queue worker shutting down");
@@ -99,6 +100,7 @@ pub async fn event_queue_worker(
                         let batch = std::mem::take(&mut pending_events);
                         is_processing.store(true, Ordering::SeqCst);
                         process_event_batch(&batch, deps.clone()).await;
+                        super::work_done(batch.len());
                         is_processing.store(false, Ordering::SeqCst);
                     }
                 }

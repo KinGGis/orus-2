@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 
 // Import Lot from its definition
-use crate::assets::{AssetClassifications, AssetKind};
+use crate::assets::{AssetClassifications, AssetKind, InstrumentType};
 use crate::portfolio::snapshot::Lot;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -29,6 +29,9 @@ pub struct Instrument {
     pub notes: Option<String>,
     pub pricing_mode: String,
     pub preferred_provider: Option<String>,
+    /// Instrument family; crypto trades 24/7, which changes how fresh its price must be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument_type: Option<InstrumentType>,
 
     // Taxonomy-based classifications
     pub classifications: Option<AssetClassifications>,

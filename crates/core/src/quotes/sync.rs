@@ -41,7 +41,7 @@ use super::sync_state::{
 };
 use super::types::{AssetId, Day, ProviderId};
 use crate::activities::{ActivityRepositoryTrait, ActivityUpsert};
-use crate::assets::{Asset, AssetKind, AssetRepositoryTrait, QuoteMode};
+use crate::assets::{Asset, AssetKind, AssetRepositoryTrait, InstrumentType, QuoteMode};
 use crate::errors::Error;
 use crate::errors::Result;
 use crate::utils::time_utils;
@@ -81,12 +81,24 @@ impl Drop for SyncLockGuard {
     }
 }
 
-fn effective_market_today(now: DateTime<Utc>, exchange_mic: Option<&str>) -> NaiveDate {
-    time_utils::market_effective_date(now, exchange_mic)
+/// Crypto trades 24/7: weekends are regular quote days, dated in UTC like the
+/// providers' daily candles.
+fn trades_every_day(asset: &Asset) -> bool {
+    asset.instrument_type == Some(InstrumentType::Crypto)
 }
 
-fn market_fetch_end_date(now: DateTime<Utc>, exchange_mic: Option<&str>) -> NaiveDate {
-    time_utils::market_calendar_date(now, exchange_mic)
+fn effective_market_today(now: DateTime<Utc>, asset: &Asset) -> NaiveDate {
+    if trades_every_day(asset) {
+        return now.date_naive();
+    }
+    time_utils::market_effective_date(now, asset.instrument_exchange_mic.as_deref())
+}
+
+fn market_fetch_end_date(now: DateTime<Utc>, asset: &Asset) -> NaiveDate {
+    if trades_every_day(asset) {
+        return now.date_naive();
+    }
+    time_utils::market_calendar_date(now, asset.instrument_exchange_mic.as_deref())
 }
 
 fn extends_to_fetch_end(category: &SyncCategory) -> bool {
@@ -542,8 +554,8 @@ where
         activity_bounds: &HashMap<String, (Option<NaiveDate>, Option<NaiveDate>)>,
         quote_bounds: &HashMap<String, (NaiveDate, NaiveDate)>,
     ) -> Option<SymbolSyncPlan> {
-        let effective_today = effective_market_today(now, asset.instrument_exchange_mic.as_deref());
-        let fetch_end_date = market_fetch_end_date(now, asset.instrument_exchange_mic.as_deref());
+        let effective_today = effective_market_today(now, asset);
+        let fetch_end_date = market_fetch_end_date(now, asset);
         // Get existing sync state
         let state = self
             .sync_state_store
@@ -1142,10 +1154,8 @@ where
                 quote_max,
             };
 
-            let effective_today =
-                effective_market_today(now, asset.instrument_exchange_mic.as_deref());
-            let fetch_end_date =
-                market_fetch_end_date(now, asset.instrument_exchange_mic.as_deref());
+            let effective_today = effective_market_today(now, asset);
+            let fetch_end_date = market_fetch_end_date(now, asset);
             let category = determine_sync_category(
                 &inputs,
                 CLOSED_POSITION_GRACE_PERIOD_DAYS,
@@ -1358,10 +1368,8 @@ where
                 .map(|s| s.data_source.clone())
                 .or_else(|| asset.preferred_provider())
                 .unwrap_or_else(|| DATA_SOURCE_YAHOO.to_string());
-            let effective_today =
-                effective_market_today(now, asset.instrument_exchange_mic.as_deref());
-            let fetch_end_date =
-                market_fetch_end_date(now, asset.instrument_exchange_mic.as_deref());
+            let effective_today = effective_market_today(now, asset);
+            let fetch_end_date = market_fetch_end_date(now, asset);
 
             // Skip assets with too many consecutive errors (unless full resync)
             if !matches!(mode, SyncMode::BackfillHistory { .. }) {
@@ -1609,6 +1617,26 @@ where
 mod tests {
     use super::*;
     use crate::quotes::sync_state::MarketSyncMode;
+
+    #[test]
+    fn test_crypto_fetches_weekend_quotes() {
+        // Sunday 6 December 2026, 15:00 UTC.
+        let sunday = Utc.with_ymd_and_hms(2026, 12, 6, 15, 0, 0).unwrap();
+        let friday = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        let crypto = Asset {
+            instrument_type: Some(InstrumentType::Crypto),
+            ..Default::default()
+        };
+        let equity = Asset {
+            instrument_type: Some(InstrumentType::Equity),
+            instrument_exchange_mic: Some("XNYS".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(market_fetch_end_date(sunday, &crypto), sunday.date_naive());
+        assert_eq!(effective_market_today(sunday, &crypto), sunday.date_naive());
+        assert_eq!(market_fetch_end_date(sunday, &equity), friday);
+    }
 
     #[test]
     fn test_clamp_end_date_for_fetch_extends_active_category() {

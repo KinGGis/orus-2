@@ -77,10 +77,12 @@ pub struct PortfolioJobConfig {
 
 /// Enqueue a background portfolio job that will publish SSE events as it runs.
 pub fn enqueue_portfolio_job(state: Arc<AppState>, config: PortfolioJobConfig) {
+    crate::domain_events::work_started(1);
     tokio::spawn(async move {
         if let Err(err) = process_portfolio_job(state, config).await {
             tracing::error!("Portfolio job failed: {}", err);
         }
+        crate::domain_events::work_done(1);
     });
 }
 

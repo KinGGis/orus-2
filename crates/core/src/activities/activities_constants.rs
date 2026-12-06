@@ -48,6 +48,8 @@ pub const ACTIVITY_TYPE_CREDIT: &str = "CREDIT";
 
 /// Non-trade correction / transformation (usually no cash).
 /// Examples: option expire worthless, RoC basis adjustment, merger/spinoff compiler input.
+/// Without an asset: account-level change in value with a SIGNED amount
+/// (positive = gain, negative = loss). Never an external flow for TWR.
 pub const ACTIVITY_TYPE_ADJUSTMENT: &str = "ADJUSTMENT";
 
 /// Unknown or unmapped activity type. Requires user review.
@@ -62,17 +64,22 @@ pub const INCOME_ACTIVITY_TYPES: [&str; 2] = [ACTIVITY_TYPE_DIVIDEND, ACTIVITY_T
 
 /// Activity types that always require a symbol/asset.
 /// Everything else: symbol is optional (cash-only or dual-use like TRANSFER_IN).
-pub const SYMBOL_REQUIRED_TYPES: [&str; 5] = [
+pub const SYMBOL_REQUIRED_TYPES: [&str; 4] = [
     ACTIVITY_TYPE_BUY,
     ACTIVITY_TYPE_SELL,
     ACTIVITY_TYPE_SPLIT,
     ACTIVITY_TYPE_DIVIDEND,
-    ACTIVITY_TYPE_ADJUSTMENT,
 ];
 
 /// Returns true when the activity type always requires a symbol/asset.
 pub fn requires_symbol(activity_type: &str) -> bool {
     SYMBOL_REQUIRED_TYPES.contains(&activity_type)
+}
+
+/// Amounts are stored as absolute values (direction comes from the type), except a
+/// cash-only ADJUSTMENT whose sign carries the direction of the value change.
+pub fn keeps_signed_amount(activity_type: &str, has_asset: bool) -> bool {
+    activity_type == ACTIVITY_TYPE_ADJUSTMENT && !has_asset
 }
 
 /// Recognizes cash-placeholder symbols from broker exports (e.g. `$CASH-CAD`, `CASH:USD`).
@@ -143,7 +150,7 @@ pub enum ImportSymbolDisposition {
 /// Classifies an activity instance during import to decide how its symbol should be handled.
 ///
 /// Decision tree:
-/// 1. Symbol-required type (BUY/SELL/SPLIT/DIVIDEND/ADJUSTMENT) → always ResolveAsset
+/// 1. Symbol-required type (BUY/SELL/SPLIT/DIVIDEND) → always ResolveAsset
 /// 2. Empty / cash-placeholder / garbage symbol → CashMovement
 /// 3. Never-asset type (DEPOSIT/WITHDRAWAL/FEE/TAX/CREDIT) → CashMovement (clear junk)
 /// 4. Transfer type (TRANSFER_IN/OUT) with real symbol + qty or price → ResolveAsset
@@ -260,7 +267,6 @@ mod tests {
         assert!(requires_symbol(ACTIVITY_TYPE_SELL));
         assert!(requires_symbol(ACTIVITY_TYPE_SPLIT));
         assert!(requires_symbol(ACTIVITY_TYPE_DIVIDEND));
-        assert!(requires_symbol(ACTIVITY_TYPE_ADJUSTMENT));
     }
 
     #[test]
@@ -274,6 +280,7 @@ mod tests {
         assert!(!requires_symbol(ACTIVITY_TYPE_FEE));
         assert!(!requires_symbol(ACTIVITY_TYPE_CREDIT));
         assert!(!requires_symbol(ACTIVITY_TYPE_UNKNOWN));
+        assert!(!requires_symbol(ACTIVITY_TYPE_ADJUSTMENT));
         assert!(!requires_symbol("INVALID"));
         assert!(!requires_symbol(""));
     }
@@ -377,14 +384,14 @@ mod tests {
     }
 
     #[test]
-    fn test_classify_adjustment_always_resolve() {
+    fn test_classify_adjustment_asset_or_cash() {
         assert!(is_resolve(&classify(
             "ADJUSTMENT",
             "AAPL",
             Some(dec!(1)),
             None
         )));
-        assert!(is_resolve(&classify("ADJUSTMENT", "", None, None)));
+        assert!(is_cash(&classify("ADJUSTMENT", "", None, None)));
     }
 
     // -- Never-asset types: always CashMovement (even with real-looking symbols)

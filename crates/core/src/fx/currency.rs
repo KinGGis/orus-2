@@ -68,6 +68,17 @@ fn get_rules() -> &'static HashMap<&'static str, CurrencyNormalizationRule> {
             },
         );
 
+        // Stablecoin valued at its USD peg so the existing USD rate applies.
+        // Known limitation: a de-peg of USDT is NOT reflected in valuations.
+        map.insert(
+            "USDT",
+            CurrencyNormalizationRule {
+                major_code: "USD",
+                factor: dec!(1),
+                label: "Tether (USD-pegged, de-peg risk not modelled)",
+            },
+        );
+
         map
     })
 }
@@ -114,4 +125,18 @@ pub fn resolve_currency(candidates: &[&str]) -> String {
         .find(|c| !c.trim().is_empty())
         .map(|c| c.to_string())
         .unwrap_or_else(|| "USD".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usdt_is_valued_at_its_usd_peg() {
+        assert_eq!(normalize_currency_code("USDT"), "USD");
+        assert_eq!(
+            normalize_amount(dec!(361.41), "USDT"),
+            (dec!(361.41), "USD")
+        );
+    }
 }
