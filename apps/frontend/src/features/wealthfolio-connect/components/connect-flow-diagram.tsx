@@ -1,4 +1,4 @@
-import appLogo from "@/assets/logo-rounded.png";
+const appLogo = "/logo-gold.png";
 
 export function ConnectFlowDiagram() {
   return (
@@ -47,7 +47,7 @@ export function ConnectFlowDiagram() {
             className="fill-[#504f4f] dark:fill-white/50"
             fontSize="12"
           >
-            Wealthfolio
+            Orus
           </text>
           <text
             x="90"

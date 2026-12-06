@@ -105,7 +105,7 @@ export default function OrusLoginPage() {
           <CardHeader className="space-y-4 text-center">
             <div className="flex justify-center">
               <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
-                <Icons.Briefcase className="h-8 w-8 text-primary" />
+                <img src="/logo-gold.png" alt="" className="h-10 w-10 object-contain" />
               </div>
             </div>
             <div className="space-y-2">
