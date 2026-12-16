@@ -457,10 +457,14 @@ export function useRevolutConnection() {
 
       if (error) throw error;
 
-      if (data && new Date(data.expires_at) > new Date()) {
+      // The access token lasts 40 min but revolut-sync refreshes it; the consent lasts 90 days.
+      const consentExpiry = data
+        ? new Date(new Date(data.created_at).getTime() + 90 * 24 * 60 * 60 * 1000)
+        : null;
+      if (consentExpiry && consentExpiry > new Date()) {
         return {
           isConnected: true,
-          tokenExpiry: data.expires_at,
+          tokenExpiry: consentExpiry.toISOString(),
         };
       }
 
@@ -496,7 +500,7 @@ export function useRevolutSync() {
 
   const initiateConnection = useMutation({
     mutationFn: async (redirectUri?: string) => {
-      const appRedirectUri = redirectUri || `${window.location.origin}/orus/accounting`;
+      const appRedirectUri = redirectUri || `${window.location.origin}/accounting`;
       
       const res = await fetch(
         `${ORUS_SUPABASE_URL}/functions/v1/revolut-auth?app_redirect_uri=${encodeURIComponent(appRedirectUri)}`

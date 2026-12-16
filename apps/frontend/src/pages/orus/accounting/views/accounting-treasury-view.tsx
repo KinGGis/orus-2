@@ -29,7 +29,7 @@ import {
   AreaChart,
   Area,
 } from "recharts";
-import { Wallet, TrendingUp, TrendingDown, DollarSign, Euro, Coins, RefreshCw, CheckCircle, XCircle, ExternalLink, Loader2 } from "lucide-react";
+import { Wallet, TrendingUp, TrendingDown, DollarSign, Euro, Coins, RefreshCw, CheckCircle, XCircle, ExternalLink, Loader2, Landmark } from "lucide-react";
 import { format } from "date-fns";
 import { fr } from "date-fns/locale";
 import { toast } from "sonner";
@@ -299,6 +299,9 @@ function RevolutSyncPanel() {
       window.history.replaceState({}, "", window.location.pathname);
       // Refresh connection status
       setTimeout(() => refetchConnection(), 500);
+    } else if (params.get("revolut_error")) {
+      toast.error("Connexion Revolut échouée", { description: params.get("revolut_error") ?? undefined });
+      window.history.replaceState({}, "", window.location.pathname);
     }
   }, [refetchConnection]);
 
@@ -339,17 +342,13 @@ function RevolutSyncPanel() {
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <img 
-              src="https://www.revolut.com/favicon.ico" 
-              alt="Revolut" 
-              className="h-5 w-5"
-            />
+            <Landmark className="h-5 w-5" aria-label="Revolut" />
             <div>
               <CardTitle className="text-base">Synchronisation Revolut</CardTitle>
               <CardDescription>
                 {connectionLoading ? "Vérification de la connexion..." : 
                   isConnected && tokenExpiry 
-                    ? `Token expire le ${format(new Date(tokenExpiry), "PPP à HH:mm", { locale: fr })}`
+                    ? `Autorisation valable jusqu'au ${format(new Date(tokenExpiry), "PPP", { locale: fr })}`
                     : "Connectez votre compte Revolut Business"}
               </CardDescription>
             </div>
