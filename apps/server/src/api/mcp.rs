@@ -38,7 +38,8 @@ const KEY_PREFIX: &str = "orus_";
 pub(super) const SCOPE_READ: &str = "READ";
 pub(super) const SCOPE_WRITE: &str = "WRITE";
 const IBKR_TOOL_PREFIX: &str = "ibkr_";
-const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
+    ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_LOGGED_ARGUMENT_BYTES: usize = 8 * 1024;
 
 const INSTRUCTIONS: &str = "Orus is the portfolio management system of the fund. \
@@ -236,7 +237,10 @@ async fn handle_mcp(State(state): State<Arc<AppState>>, headers: HeaderMap, body
     let params = message.get("params").cloned().unwrap_or(Value::Null);
 
     match method {
-        "initialize" => rpc_result(id, initialize_result(&params)),
+        "initialize" => rpc_result(
+            id,
+            initialize_result(&params, &super::mcp_oauth::public_base_url(&headers)),
+        ),
         "ping" => rpc_result(id, json!({})),
         "tools/list" => rpc_result(id, json!({ "tools": list_tools(&state, &key).await })),
         "tools/call" => {
@@ -259,12 +263,21 @@ fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
         .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0])
 }
 
-fn initialize_result(params: &Value) -> Value {
+fn initialize_result(params: &Value, base_url: &str) -> Value {
     let requested = params.get("protocolVersion").and_then(Value::as_str);
     json!({
         "protocolVersion": negotiate_protocol_version(requested),
         "capabilities": { "tools": { "listChanged": false } },
-        "serverInfo": { "name": "orus", "version": env!("CARGO_PKG_VERSION") },
+        "serverInfo": {
+            "name": "orus",
+            "title": "Orus",
+            "version": env!("CARGO_PKG_VERSION"),
+            "websiteUrl": base_url,
+            "icons": [
+                { "src": format!("{base_url}/orus-icon-512.png"), "mimeType": "image/png", "sizes": ["512x512"] },
+                { "src": format!("{base_url}/orus-icon-192.png"), "mimeType": "image/png", "sizes": ["192x192"] },
+            ],
+        },
         "instructions": INSTRUCTIONS,
     })
 }
@@ -987,8 +1000,16 @@ mod tests {
     #[test]
     fn protocol_version_falls_back_to_latest() {
         assert_eq!(negotiate_protocol_version(Some("2025-03-26")), "2025-03-26");
-        assert_eq!(negotiate_protocol_version(Some("1999-01-01")), "2025-06-18");
-        assert_eq!(negotiate_protocol_version(None), "2025-06-18");
+        assert_eq!(negotiate_protocol_version(Some("1999-01-01")), "2025-11-25");
+        assert_eq!(negotiate_protocol_version(None), "2025-11-25");
+    }
+
+    #[test]
+    fn server_info_advertises_orus_icons() {
+        let result = initialize_result(&json!({}), "https://orus.example");
+        let icons = result["serverInfo"]["icons"].as_array().unwrap();
+        assert_eq!(icons[0]["src"], "https://orus.example/orus-icon-512.png");
+        assert_eq!(result["serverInfo"]["title"], "Orus");
     }
 
     #[test]
