@@ -2,7 +2,7 @@
  * AccountingTreasuryView - Treasury/Cash management view
  * Shows currency balances from Revolut accounts, cash flow charts, and treasury analysis
  */
-import { useMemo, useEffect } from "react";
+import { useMemo } from "react";
 import {
   Card,
   CardContent,
@@ -29,7 +29,7 @@ import {
   AreaChart,
   Area,
 } from "recharts";
-import { Wallet, TrendingUp, TrendingDown, DollarSign, Euro, Coins, RefreshCw, CheckCircle, XCircle, ExternalLink, Loader2, Landmark } from "lucide-react";
+import { Wallet, TrendingUp, TrendingDown, DollarSign, Euro, Coins, RefreshCw, CheckCircle, XCircle, Loader2, Landmark } from "lucide-react";
 import { format } from "date-fns";
 import { fr } from "date-fns/locale";
 import { toast } from "sonner";
@@ -282,41 +282,8 @@ function TreasurySkeleton() {
 // =====================================================
 
 function RevolutSyncPanel() {
-  const { data: connection, isLoading: connectionLoading, refetch: refetchConnection } = useRevolutConnection();
-  const { initiateConnection, syncData } = useRevolutSync();
-
-  // Check for successful connection in URL params
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("revolut_connected") === "true") {
-      const expiresAt = params.get("expires_at");
-      toast.success("Connexion Revolut réussie", {
-        description: expiresAt 
-          ? `Token valide jusqu'au ${format(new Date(expiresAt), "PPP", { locale: fr })}`
-          : "Connexion établie avec succès",
-      });
-      // Clean URL
-      window.history.replaceState({}, "", window.location.pathname);
-      // Refresh connection status
-      setTimeout(() => refetchConnection(), 500);
-    } else if (params.get("revolut_error")) {
-      toast.error("Connexion Revolut échouée", { description: params.get("revolut_error") ?? undefined });
-      window.history.replaceState({}, "", window.location.pathname);
-    }
-  }, [refetchConnection]);
-
-  const handleConnect = () => {
-    toast.info("Connexion à Revolut...", {
-      description: "Redirection vers Revolut Business pour autorisation",
-    });
-    initiateConnection.mutate(undefined, {
-      onError: (error) => {
-        toast.error("Connexion Revolut échouée", {
-          description: error.message || "Impossible de démarrer la connexion Revolut",
-        });
-      },
-    });
-  };
+  const { data: connection, isLoading: connectionLoading } = useRevolutConnection();
+  const { syncData } = useRevolutSync();
 
   const handleSync = () => {
     toast.info("Synchronisation en cours...");
@@ -335,7 +302,7 @@ function RevolutSyncPanel() {
   };
 
   const isConnected = connection?.isConnected ?? false;
-  const tokenExpiry = connection?.tokenExpiry;
+  const lastSyncAt = connection?.lastSyncAt;
 
   return (
     <Card className="bg-card/50 border-border/50">
@@ -346,10 +313,10 @@ function RevolutSyncPanel() {
             <div>
               <CardTitle className="text-base">Synchronisation Revolut</CardTitle>
               <CardDescription>
-                {connectionLoading ? "Vérification de la connexion..." : 
-                  isConnected && tokenExpiry 
-                    ? `Autorisation valable jusqu'au ${format(new Date(tokenExpiry), "PPP", { locale: fr })}`
-                    : "Connectez votre compte Revolut Business"}
+                {connectionLoading ? "Vérification de la connexion..." :
+                  lastSyncAt
+                    ? `Dernière synchronisation réussie le ${format(new Date(lastSyncAt), "PPP 'à' HH:mm", { locale: fr })}`
+                    : "Aucune synchronisation réussie (clé API Revolut)"}
               </CardDescription>
             </div>
           </div>
@@ -366,7 +333,7 @@ function RevolutSyncPanel() {
               </Badge>
             ) : (
               <Badge variant="destructive" className="flex items-center gap-1">
-                <XCircle className="h-3 w-3spline" />
+                <XCircle className="h-3 w-3" />
                 Non connecté
               </Badge>
             )}
@@ -375,42 +342,18 @@ function RevolutSyncPanel() {
       </CardHeader>
       <CardContent>
         <div className="flex items-center gap-2">
-          {!isConnected ? (
-            <Button 
-              onClick={handleConnect} 
-              disabled={initiateConnection.isPending}
-              variant="default"
-            >
-              {initiateConnection.isPending ? (
-                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-              ) : (
-                <ExternalLink className="h-4 w-4 mr-2" />
-              )}
-              Connecter Revolut
-            </Button>
-          ) : (
-            <>
-              <Button
-                onClick={handleSync}
-                disabled={syncData.isPending}
-                variant="default"
-              >
-                {syncData.isPending ? (
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-4 w-4 mr-2" />
-                )}
-                Synchroniser
-              </Button>
-              <Button 
-                onClick={handleConnect} 
-                disabled={initiateConnection.isPending}
-                variant="outline"
-              >
-                Reconnecter
-              </Button>
-            </>
-          )}
+          <Button
+            onClick={handleSync}
+            disabled={syncData.isPending}
+            variant="default"
+          >
+            {syncData.isPending ? (
+              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4 mr-2" />
+            )}
+            Synchroniser
+          </Button>
         </div>
       </CardContent>
     </Card>

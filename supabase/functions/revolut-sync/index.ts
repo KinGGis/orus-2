@@ -48,6 +48,13 @@ function resolveApiBase(base: string): string {
   return b;
 }
 
+// Accounts/Transactions API keys require Ed25519 request signing (PKCS#8 PEM private key).
+async function importSigningKey(pem: string): Promise<CryptoKey> {
+  const b64 = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const der = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  return crypto.subtle.importKey('pkcs8', der, { name: 'Ed25519' }, false, ['sign']);
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -77,63 +84,28 @@ serve(async (req) => {
 
     console.log('Starting Revolut sync...');
 
-    // Récupérer le token d'accès
-    const { data: tokenData, error: tokenError } = await supabase
-      .from('revolut_auth_tokens')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
+    const apiKey = Deno.env.get('REVOLUT_API_KEY');
+    if (!apiKey) throw new Error('REVOLUT_API_KEY is not configured.');
+    const signingKeyPem = Deno.env.get('REVOLUT_SIGNING_PRIVATE_KEY');
+    const signingKey = signingKeyPem ? await importSigningKey(signingKeyPem) : null;
 
-    if (tokenError || !tokenData) {
-      throw new Error('No valid Revolut token found. Please authenticate first.');
-    }
-
-    // Vérifier si le token expire dans moins de 5 minutes et le rafraîchir si nécessaire
-    const expiresAt = new Date(tokenData.expires_at);
-    const now = new Date();
-    const fiveMinutesFromNow = new Date(now.getTime() + 5 * 60 * 1000);
-
-    let accessToken = tokenData.access_token;
-
-    if (expiresAt < fiveMinutesFromNow) {
-      console.log('Access token expires soon or is expired, refreshing...');
-
-      try {
-        const refreshResponse = await fetch(`${supabaseUrl}/functions/v1/revolut-refresh-token`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${supabaseServiceKey}`,
-            'Content-Type': 'application/json',
-          },
-        });
-
-        if (!refreshResponse.ok) {
-          const errorText = await refreshResponse.text();
-          throw new Error(`Failed to refresh token: ${errorText}`);
-        }
-
-        const refreshData = await refreshResponse.json();
-        accessToken = refreshData.access_token;
-        console.log('Token successfully refreshed, new expiration:', refreshData.expires_at);
-      } catch (refreshError) {
-        console.error('Token refresh failed:', refreshError);
-        throw new Error('Failed to refresh Revolut token. Please re-authenticate.');
+    const revolutGet = async (path: string, query = '') => {
+      const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
+      if (signingKey) {
+        const timestamp = Date.now().toString();
+        const sig = await crypto.subtle.sign('Ed25519', signingKey, new TextEncoder().encode(timestamp + 'GET' + path + query));
+        headers['Revolut-Api-Timestamp'] = timestamp;
+        headers['Revolut-Api-Signature'] = btoa(String.fromCharCode(...new Uint8Array(sig)));
       }
-    } else {
-      console.log('Access token is still valid');
-    }
+      return fetch(`${revolutApiUrl}${path}${query ? `?${query}` : ''}`, { headers });
+    };
+
     let accountsSynced = 0;
     let transactionsSynced = 0;
 
     // Récupérer les comptes
     console.log('Fetching Revolut accounts...');
-    const accountsResponse = await fetch(`${revolutApiUrl}/api/1.0/accounts`, {
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-    });
+    const accountsResponse = await revolutGet('/api/1.0/accounts');
 
     if (!accountsResponse.ok) {
       const error = await accountsResponse.text();
@@ -170,24 +142,22 @@ serve(async (req) => {
     const fromDate = new Date();
     fromDate.setDate(fromDate.getDate() - 90);
 
-    for (const account of accounts) {
-      const transactionsResponse = await fetch(
-        `${revolutApiUrl}/api/1.0/transactions?from=${fromDate.toISOString()}&to=${new Date().toISOString()}`,
-        {
-          headers: {
-            'Authorization': `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-        }
-      );
+    // The endpoint returns transactions for all accounts at once.
+    {
+      const query = new URLSearchParams({
+        from: fromDate.toISOString(),
+        to: new Date().toISOString(),
+        count: '1000',
+      }).toString();
+      const transactionsResponse = await revolutGet('/api/1.0/transactions', query);
 
       if (!transactionsResponse.ok) {
-        console.error(`Failed to fetch transactions for account ${account.id}`);
-        continue;
+        const error = await transactionsResponse.text();
+        throw new Error(`Failed to fetch transactions: ${transactionsResponse.status} - ${error}`);
       }
 
       const transactions: RevolutTransaction[] = await transactionsResponse.json();
-      console.log(`Found ${transactions.length} transactions for account ${account.name}`);
+      console.log(`Found ${transactions.length} transactions`);
 
       // Stocker les transactions
       for (const transaction of transactions) {

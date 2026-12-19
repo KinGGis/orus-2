@@ -448,29 +448,29 @@ export function useRevolutConnection() {
   return useQuery({
     queryKey: ["orus", "revolut_connection"],
     queryFn: async () => {
+      // Auth is a server-side API key; the latest finished sync tells whether it works.
       const { data, error } = await orusSupabase
-        .from("revolut_auth_tokens")
-        .select("expires_at, created_at")
-        .order("created_at", { ascending: false })
+        .from("revolut_sync_log")
+        .select("status, completed_at")
+        .in("status", ["completed", "failed"])
+        .order("started_at", { ascending: false })
         .limit(1)
         .maybeSingle();
 
       if (error) throw error;
+      const last = data as { status: string; completed_at: string | null } | null;
 
-      // The access token lasts 40 min but revolut-sync refreshes it; the consent lasts 90 days.
-      const consentExpiry = data
-        ? new Date(new Date(data.created_at).getTime() + 90 * 24 * 60 * 60 * 1000)
-        : null;
-      if (consentExpiry && consentExpiry > new Date()) {
-        return {
-          isConnected: true,
-          tokenExpiry: consentExpiry.toISOString(),
-        };
-      }
+      const { data: success } = await orusSupabase
+        .from("revolut_sync_log")
+        .select("completed_at")
+        .eq("status", "completed")
+        .order("started_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
 
       return {
-        isConnected: false,
-        tokenExpiry: null,
+        isConnected: last?.status === "completed",
+        lastSyncAt: (success as { completed_at: string | null } | null)?.completed_at ?? null,
       };
     },
     staleTime: 60 * 1000, // 1 minute
@@ -493,29 +493,8 @@ export function useRevolutSyncLogs() {
   });
 }
 
-const ORUS_SUPABASE_URL = "https://bujfwfqmfsgaibnmuvml.supabase.co";
-
 export function useRevolutSync() {
   const queryClient = useQueryClient();
-
-  const initiateConnection = useMutation({
-    mutationFn: async (redirectUri?: string) => {
-      const appRedirectUri = redirectUri || `${window.location.origin}/accounting`;
-      
-      const res = await fetch(
-        `${ORUS_SUPABASE_URL}/functions/v1/revolut-auth?app_redirect_uri=${encodeURIComponent(appRedirectUri)}`
-      );
-      const data = await res.json();
-
-      if (!res.ok || !data?.authorization_url) {
-        throw new Error(data?.error || "URL d'autorisation Revolut introuvable");
-      }
-
-      // Redirect to Revolut authorization
-      window.location.href = data.authorization_url as string;
-      return data;
-    },
-  });
 
   const syncData = useMutation({
     mutationFn: async () => {
@@ -534,7 +513,6 @@ export function useRevolutSync() {
   });
 
   return {
-    initiateConnection,
     syncData,
   };
 }
