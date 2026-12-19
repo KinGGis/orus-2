@@ -219,9 +219,6 @@ export {
   useMarketDataConfig,
   useUpdateMarketDataConfig,
   // Revolut admin hooks
-  useRevolutStatus,
-  useConnectRevolut,
-  useDisconnectRevolut,
   useSyncRevolut,
   // Utilities
   ROLE_OPTIONS,
