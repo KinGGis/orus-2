@@ -15,6 +15,7 @@ import { formatAmount } from "@wealthfolio/ui";
 import { useCallback, useEffect, useState } from "react";
 import { runIbkrSync } from "@/lib/broker-sync";
 import { SettingsHeader } from "../settings-header";
+import { IbkrFlexCard } from "./ibkr-flex-card";
 
 interface IbkrStatus {
   connected: boolean;
@@ -481,6 +482,8 @@ export default function IbkrSettingsPage() {
           )}
         </CardContent>
       </Card>
+
+      {status?.connected && <IbkrFlexCard />}
     </div>
   );
 }
