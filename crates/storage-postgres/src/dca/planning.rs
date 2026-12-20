@@ -1,7 +1,7 @@
 //! P2 of the DCA programme (DFC-DCA-002 §3.2.5 and §3.2.6): versioned
 //! forecasts and the settlement of the units into the destination security.
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, NaiveDate, Utc};
 use diesel::PgConnection;
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -14,8 +14,8 @@ use wealthfolio_core::dca::{
 use wealthfolio_core::{Error, Result};
 
 use super::{
-    actor, dec_arg, execute, fetch, fetch_as, fetch_required, invalid, parse_decimal, str_arg,
-    transaction, DcaRepository, NAME_SQL,
+    actor, dec_arg, execute, fetch, fetch_as, fetch_required, fund_assets, invalid, parse_decimal,
+    str_arg, transaction, DcaRepository, NAME_SQL,
 };
 
 /// A forecast is reused when its hypotheses are unchanged and it is recent (DCA-002 §3.2.5.3).
@@ -202,8 +202,8 @@ impl DcaRepository {
                         WHERE s.monthly_amount > 0
                           AND ((s.status = 'active' AND s.subscriber_status = 'active')
                                OR s.subscriber_status IN ('prospect', 'certified'))),
-                    'treasuryGbp', (SELECT value_gbp::text FROM dca_pocket_valuations
-                        WHERE pocket_code = 'treasury' AND period <= b.base ORDER BY period DESC LIMIT 1),
+                    'treasuryGbp', (SELECT controls->'assetBreakdown'->>'bankGbp'
+                        FROM dca_nav_monthly WHERE period = b.base),
                     'monthlyFundChargesGbp', (SELECT (sum(ch.amount_gbp) / NULLIF((SELECT count(*)
                             FROM dca_nav_monthly n WHERE n.status = 'published'
                               AND n.period > b.base - INTERVAL '12 months'), 0))::text
@@ -458,8 +458,6 @@ impl DcaRepository {
                     'period', b.base,
                     'price', (SELECT share_value::text FROM dca_nav_monthly WHERE period = b.base),
                     'nav', (SELECT fund_nav::text FROM dca_nav_monthly WHERE period = b.base),
-                    'treasuryGbp', (SELECT value_gbp::text FROM dca_pocket_valuations
-                        WHERE pocket_code = 'treasury' ORDER BY period DESC LIMIT 1),
                     'holders', (SELECT COALESCE(jsonb_agg(jsonb_build_object('userId', h.user_id,
                             'name', h.name, 'units', h.units::text) ORDER BY h.units DESC), '[]')
                         FROM (SELECT l.user_id, {NAME_SQL} AS name, sum(l.units) AS units
@@ -498,9 +496,14 @@ impl DcaRepository {
         }
         let units_total: Decimal = lines.iter().map(|l| l.units).sum();
         let amount_total: Decimal = lines.iter().map(|l| l.amount_gbp).sum();
-        let cash = dec_arg(args, "cashAvailableGbp")?
-            .or_else(|| dec_of(&facts, "treasuryGbp"))
-            .unwrap_or_default();
+        let cash = match dec_arg(args, "cashAvailableGbp")? {
+            Some(c) => c,
+            None => {
+                let (_, assets) =
+                    fund_assets(&mut conn, Utc::now().date_naive(), true, None, None)?;
+                dec_of(&assets, "bankGbp").unwrap_or_default()
+            }
+        };
         let nav = dec_of(&facts, "nav");
         let need = cash_need(amount_total, cash, nav, CASH_NEED_ALERT_PCT);
 

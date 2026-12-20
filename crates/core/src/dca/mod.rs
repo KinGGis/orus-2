@@ -10,7 +10,7 @@ mod settlement;
 
 pub use alerts::{
     evaluate_alerts, AlertParams, AlertSeverity, AlertSnapshot, ClosingFacts, DcaAlert, FlowFacts,
-    PaymentFacts, ReceivableFacts, SubscriberFacts, ValuationFacts,
+    PaymentFacts, ReceivableFacts, SubscriberFacts,
 };
 pub use engine::{
     classify_payment, compute_closing, first_of_month, month_end, next_month, previous_month,

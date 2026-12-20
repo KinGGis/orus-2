@@ -10,8 +10,14 @@ import { Icons } from "@wealthfolio/ui/components/ui/icons";
 import { format } from "date-fns";
 import { fr } from "date-fns/locale";
 import { AlertCircle, Clock } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 
-import { useShareholder, useMyDca, DOCUMENT_TYPES } from "@/features/orus-integration";
+import {
+  useShareholder,
+  useMyDca,
+  DOCUMENT_TYPES,
+  orusSupabase,
+} from "@/features/orus-integration";
 import type { OrusShareholderDocumentRequest } from "@/features/orus-integration";
 import { PerformanceCard } from "../components/performance-card";
 import { CapitalDistributionChart } from "../components/capital-distribution-chart";
@@ -23,14 +29,10 @@ const formatParts = (value: number) => value.toLocaleString("fr-FR", { maximumFr
 // Summary widget - like CashHoldingsWidget
 function ParticipationSummaryWidget({
   totalValue,
-  sharesCount,
-  ownershipPercent,
   currency,
   isLoading,
 }: {
   totalValue: number;
-  sharesCount: number;
-  ownershipPercent: string;
   currency: string;
   isLoading: boolean;
 }) {
@@ -51,19 +53,16 @@ function ParticipationSummaryWidget({
         <div className="flex items-center gap-2.5">
           <div className="min-w-0">
             <p className="text-muted-foreground text-xs font-medium uppercase tracking-wider">
-              Valeur totale de votre participation
+              Valeur totale de vos avoirs
             </p>
             <p className="text-foreground mt-0.5 text-xl font-bold tracking-tight sm:text-2xl">
               <AmountDisplay value={totalValue} currency={currency} />
             </p>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-4">
-          <div className="text-right">
-            <p className="text-foreground text-sm font-medium">{formatParts(sharesCount)} parts</p>
-            <p className="text-muted-foreground text-xs">{ownershipPercent}% du capital</p>
-          </div>
-        </div>
+        <p className="text-muted-foreground text-right text-xs">
+          Parts du fonds + sous-fonds private equity
+        </p>
       </div>
     </Card>
   );
@@ -150,43 +149,50 @@ function PendingRequestsWidget({
 export function ShareholderOverviewView() {
   const { user, participation, documentRequests, allParticipations, loading } = useShareholder();
   const { data: myDca, isLoading: dcaLoading } = useMyDca();
-  const isLoading = loading || dcaLoading;
+  const { data: peFirstValuation, isLoading: peLoading } = useQuery({
+    queryKey: ["orus", "pe_subfund_valuations", "first"],
+    queryFn: async () => {
+      const { data, error } = await (orusSupabase as any)
+        .from("pe_subfund_valuations")
+        .select("value_gbp")
+        .order("valuation_date", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      if (error) throw error;
+      return data ? Number(data.value_gbp) : null;
+    },
+  });
+  const isLoading = loading || dcaLoading || peLoading;
 
-  // Consolidated position: initial shares + DCA units, all valued at the latest published NAV closing
+  // Two distinct holdings: the private equity sub-fund (initial shareholders'
+  // startup stake, valued by manual entry) and the fund units (published closing price).
   const currency = participation?.currency || "GBP";
-  const navPrice = myDca?.price ?? participation?.share_value ?? 0;
-  const myDcaUnits = myDca?.units ?? 0;
-  const myParts = (participation?.shares_count ?? 0) + myDcaUnits;
-  const totalValue = myParts * navPrice;
-  const invested = (participation?.total_value ?? 0) + (myDca?.invested ?? 0);
-  const otherDcaUnits = Math.max((myDca?.fundUnits ?? 0) - myDcaUnits, 0);
+  const peShares = participation?.shares_count ?? 0;
+  const peUnitValue = participation?.share_value ?? 0;
+  const peValue = peShares * peUnitValue;
+  const peTotalShares = allParticipations.reduce((sum, p) => sum + p.shares_count, 0);
+  const peCost =
+    peFirstValuation != null && peTotalShares > 0
+      ? (peShares * peFirstValuation) / peTotalShares
+      : peValue;
+  const fundPrice = myDca?.price ?? 0;
+  const fundUnits = myDca?.units ?? 0;
+  const fundValue = fundUnits * fundPrice;
+  const totalValue = peValue + fundValue;
+  const invested = peCost + (myDca?.invested ?? 0);
 
-  const consolidatedParticipations = [
-    ...allParticipations.map((p) => {
-      const parts = p.shares_count + (user && p.user_id === user.id ? myDcaUnits : 0);
-      return { user_id: p.user_id, shares_count: parts, total_value: parts * navPrice };
-    }),
-    ...(otherDcaUnits > 0
-      ? [
-          {
-            user_id: "dca-others",
-            shares_count: otherDcaUnits,
-            total_value: otherDcaUnits * navPrice,
-          },
-        ]
-      : []),
-  ];
-
-  // Calculate ownership percentage
-  const totalShares = consolidatedParticipations.reduce((sum, p) => sum + p.shares_count, 0);
-  const ownershipPercent =
-    participation && totalShares > 0 ? ((myParts / totalShares) * 100).toFixed(2) : "0";
+  const peOwnership =
+    participation && peTotalShares > 0 ? ((peShares / peTotalShares) * 100).toFixed(2) : "0";
+  const fundOwnership =
+    myDca?.fundUnits && myDca.fundUnits > 0
+      ? ((fundUnits / myDca.fundUnits) * 100).toFixed(2)
+      : "0";
 
   const pendingRequests = documentRequests.filter(
     (r: OrusShareholderDocumentRequest) => r.status === "pending",
   );
 
-  if (!participation && !loading) {
+  if (!participation && fundUnits === 0 && !isLoading) {
     return (
       <div className="flex items-center justify-center py-16">
         <EmptyPlaceholder
@@ -203,8 +209,6 @@ export function ShareholderOverviewView() {
       {/* Row 1: Summary Banner (full width) - Like Cash Balance */}
       <ParticipationSummaryWidget
         totalValue={totalValue}
-        sharesCount={myParts}
-        ownershipPercent={ownershipPercent}
         currency={currency}
         isLoading={isLoading}
       />
@@ -212,27 +216,35 @@ export function ShareholderOverviewView() {
       {/* Row 2: 4 stat cards - Like Currency, Accounts, Classes, Regions */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
-          title="Nombre de parts"
-          value={formatParts(myParts)}
+          title="Parts du fonds"
+          value={formatParts(fundUnits)}
+          subValue={`${fundOwnership}% des parts du fonds`}
+          isLoading={isLoading}
+        />
+        <StatCard
+          title="Valeur des parts du fonds"
+          value={fundValue}
           subValue={
-            myDcaUnits > 0
-              ? `${formatParts(participation?.shares_count ?? 0)} initiales + ${formatParts(myDcaUnits)} DCA`
-              : `${ownershipPercent}% du capital`
+            myDca?.period
+              ? `${formatParts(fundUnits)} × ${fundPrice.toLocaleString("fr-FR", { maximumFractionDigits: 4 })} (arrêté ${myDca.period.slice(0, 7)})`
+              : undefined
           }
-          isLoading={isLoading}
-        />
-        <StatCard
-          title="Valeur par part"
-          value={navPrice}
-          subValue={myDca?.period ? `Arrêté NAV ${myDca.period.slice(0, 7)}` : undefined}
           currency={currency}
           isLoading={isLoading}
         />
         <StatCard
-          title="Valeur totale"
-          value={totalValue}
+          title="Sous-fonds private equity"
+          value={peValue}
+          subValue={
+            participation
+              ? `${formatParts(peShares)} part(s) · ${peOwnership}% du sous-fonds${
+                  participation.last_valuation_date
+                    ? ` · valorisé le ${format(new Date(participation.last_valuation_date), "dd/MM/yyyy")}`
+                    : ""
+                }`
+              : "Réservé aux actionnaires initiaux"
+          }
           currency={currency}
-          isHighlighted
           isLoading={isLoading}
         />
         <StatCard
@@ -260,7 +272,7 @@ export function ShareholderOverviewView() {
           {user && participation && (
             <CapitalDistributionChart
               userCurrency={currency}
-              allParticipations={consolidatedParticipations}
+              allParticipations={allParticipations}
               currentUserId={user.id}
             />
           )}

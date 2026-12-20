@@ -44,9 +44,11 @@ const MAX_LOGGED_ARGUMENT_BYTES: usize = 8 * 1024;
 
 const INSTRUCTIONS: &str = "Orus is the portfolio management system of the fund. \
 Use get_accounts first to obtain account ids. Amounts are in the account currency unless stated. \
+get_portfolio_summary covers the Orus accounts only: the fund NAV also counts the Revolut bank cash and the open \
+receivables, all given in GBP by dca_get_fund_assets (optional date for a past month end). \
 Tools prefixed with ibkr_ are relayed to Interactive Brokers. \
-Tools prefixed with dca_ run the DCA programme of the shareholders module: start with dca_get_overview, \
-then dca_find_shareholders for userIds; closings go compute -> validate -> publish (publication is irreversible). \
+Tools prefixed with dca_ run the DCA capital contribution programme and the fund closings: start with dca_get_overview, \
+then dca_find_shareholders for userIds; closings value the whole fund and go compute -> validate -> publish (publication is irreversible). \
 Write tools (activities, accounts, assets, manual quotes, syncs, imports, IBKR orders, DCA changes) need a WRITE key.";
 
 /// Public MCP endpoint: authenticated by its own API keys, not by the session JWT.

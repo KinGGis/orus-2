@@ -1,5 +1,5 @@
 //! PostgreSQL persistence of the DCA programme (DFC-DCA-001): subscribers,
-//! payments, pockets, monthly closings, the unit register, charges, internal
+//! payments, fund closings, the unit register, charges, internal
 //! flows and the distribution log. The tables belong to the Orus schema, so
 //! every action is written in SQL and exchanges JSON.
 
@@ -23,7 +23,6 @@ use wealthfolio_core::dca::{
     classify_payment, compute_closing, evaluate_alerts, first_of_month, month_end, previous_month,
     AlertParams, AlertSnapshot, ClosingFacts, ClosingInput, ClosingMethod, CutoffGroup, FlowFacts,
     PaymentFacts, PaymentInput, PreviousClosing, ReceivableFacts, SubscriberFacts, UnitAllocation,
-    ValuationFacts,
 };
 use wealthfolio_core::errors::ValidationError;
 use wealthfolio_core::{Error, Result};
@@ -40,7 +39,6 @@ const CERTIFICATION_TYPES: [&str; 3] = ["hnw", "sophisticated", "existing_shareh
 const SUBSCRIBER_STATUSES: [&str; 5] = ["prospect", "certified", "active", "suspended", "exited"];
 const COMMITMENT_STATUSES: [&str; 3] = ["active", "suspended", "terminated"];
 const PAYMENT_STATUSES: [&str; 5] = ["expected", "cashed", "unmatched", "rejected", "refunded"];
-const SOURCE_QUALITIES: [&str; 3] = ["primary_auditable", "primary_partial", "secondary"];
 const RECEIVABLE_STATUSES: [&str; 4] = ["not_applicable", "open", "settled", "impaired"];
 
 #[derive(QueryableByName)]
@@ -359,27 +357,124 @@ fn period_payments(conn: &mut PgConnection, period: NaiveDate) -> Result<Vec<Pay
     )
 }
 
-fn missing_pockets(conn: &mut PgConnection, period: NaiveDate) -> Result<Vec<String>> {
-    fetch_as(
+/// Assets of the whole fund at a date, in GBP: the active Orus accounts (latest
+/// daily valuation on or before the date), the Revolut bank balances and the
+/// open reinvoiced receivables. `current` reads today's bank balances instead of
+/// rebuilding them from the transactions. EUR and USD rates may be forced.
+const FUND_ASSETS_SQL: &str = "WITH params AS (
+        SELECT ($1->>'date')::date AS d, COALESCE(($1->>'current')::boolean, false) AS cur,
+               ($1->>'fxEur')::numeric AS fx_eur, ($1->>'fxUsd')::numeric AS fx_usd),
+    fx AS (
+        SELECT c.ccy, CASE
+                WHEN c.ccy = 'GBP' THEN 1::numeric
+                WHEN c.ccy = 'EUR' AND p.fx_eur IS NOT NULL THEN p.fx_eur
+                WHEN c.ccy = 'USD' AND p.fx_usd IS NOT NULL THEN p.fx_usd
+                ELSE (SELECT v.fx_rate_to_base FROM wf_daily_account_valuation v
+                      WHERE v.account_currency = c.ccy AND v.fx_rate_to_base IS NOT NULL AND v.valuation_date <= p.d
+                      ORDER BY v.valuation_date DESC LIMIT 1)
+            END AS rate
+        FROM params p, (SELECT DISTINCT upper(currency) AS ccy FROM revolut_accounts) c),
+    accts AS (
+        SELECT a.id, a.name, a.currency, v.valuation_date, v.total_value,
+               COALESCE(CASE a.currency WHEN 'EUR' THEN p.fx_eur WHEN 'USD' THEN p.fx_usd END, v.fx_rate_to_base) AS rate
+        FROM wf_accounts a CROSS JOIN params p
+        LEFT JOIN LATERAL (SELECT x.valuation_date, x.total_value, x.fx_rate_to_base
+                           FROM wf_daily_account_valuation x
+                           WHERE x.account_id = a.id AND x.valuation_date <= p.d
+                           ORDER BY x.valuation_date DESC LIMIT 1) v ON true
+        WHERE a.is_active AND a.account_type <> 'AGGREGATE'),
+    bank AS (
+        SELECT a.name, upper(a.currency) AS currency,
+               CASE WHEN p.cur THEN COALESCE(a.balance, 0)
+                    -- Revolut gives the balance after each transaction, except on some
+                    -- exchange legs: those are added to the last known balance.
+                    ELSE COALESCE(l.balance_after, 0) + COALESCE((
+                        SELECT sum(t.amount) FROM revolut_transactions t
+                        WHERE t.revolut_account_id = a.revolut_account_id AND t.state = 'completed'
+                          AND t.balance_after IS NULL
+                          AND COALESCE(t.completed_at, t.created_at) < (p.d + 1)
+                          AND COALESCE(t.completed_at, t.created_at) > COALESCE(l.ts, '-infinity')), 0)
+               END AS balance
+        FROM revolut_accounts a CROSS JOIN params p
+        LEFT JOIN LATERAL (SELECT t.balance_after, COALESCE(t.completed_at, t.created_at) AS ts
+                           FROM revolut_transactions t
+                           WHERE t.revolut_account_id = a.revolut_account_id AND t.state = 'completed'
+                             AND t.balance_after IS NOT NULL
+                             AND COALESCE(t.completed_at, t.created_at) < (p.d + 1)
+                           ORDER BY 2 DESC LIMIT 1) l ON true),
+    recv AS (
+        SELECT count(*) AS n, COALESCE(sum(ch.receivable_gbp), 0) AS total
+        FROM dca_charges ch, params p
+        WHERE ch.receivable_status = 'open' AND COALESCE(ch.opened_period, ch.period) <= p.d)
+    SELECT jsonb_build_object(
+        'asOf', p.d,
+        'current', p.cur,
+        'accounts', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                'accountId', x.id, 'name', x.name, 'currency', x.currency, 'valuationDate', x.valuation_date,
+                'value', x.total_value::text, 'fxRate', x.rate::text,
+                'valueGbp', round(COALESCE(x.total_value * x.rate, 0), 2)::text,
+                'missing', x.total_value IS NULL OR x.rate IS NULL) ORDER BY x.name), '[]') FROM accts x),
+        'accountsGbp', (SELECT COALESCE(sum(round(x.total_value * x.rate, 2)), 0)::text FROM accts x),
+        'bank', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                'name', b.name, 'currency', b.currency, 'balance', b.balance::text, 'fxRate', f.rate::text,
+                'valueGbp', round(COALESCE(b.balance * f.rate, 0), 2)::text,
+                'missingRate', f.rate IS NULL AND b.balance <> 0) ORDER BY b.currency, b.name), '[]')
+            FROM bank b LEFT JOIN fx f ON f.ccy = b.currency),
+        'bankGbp', (SELECT COALESCE(sum(round(b.balance * f.rate, 2)), 0)::text
+                    FROM bank b LEFT JOIN fx f ON f.ccy = b.currency),
+        'receivablesCount', r.n,
+        'receivablesGbp', round(r.total, 2)::text
+    ) AS result
+    FROM params p, recv r";
+
+/// Breakdown of the fund assets at `date`, with `totalGbp` added. Fails when a
+/// bank balance cannot be converted to GBP.
+fn fund_assets(
+    conn: &mut PgConnection,
+    date: NaiveDate,
+    current: bool,
+    fx_eur: Option<Decimal>,
+    fx_usd: Option<Decimal>,
+) -> Result<(Decimal, Value)> {
+    let mut breakdown = fetch_required(
         conn,
-        "SELECT COALESCE(jsonb_agg(pk.code ORDER BY pk.sort_order), '[]') AS result
-         FROM dca_pockets pk
-         WHERE pk.in_operational_scope AND NOT EXISTS (
-             SELECT 1 FROM dca_pocket_valuations v
-             WHERE v.period = ($1->>'period')::date AND v.pocket_code = pk.code)",
-        &json!({ "period": period }),
-    )
+        FUND_ASSETS_SQL,
+        &json!({
+            "date": date,
+            "current": current,
+            "fxEur": opt_text(fx_eur),
+            "fxUsd": opt_text(fx_usd),
+        }),
+        "The fund assets could not be read",
+    )?;
+    if let Some(bank) = breakdown["bank"]
+        .as_array()
+        .and_then(|b| b.iter().find(|a| a["missingRate"] == json!(true)))
+    {
+        return Err(invalid(format!(
+            "No GBP rate for the {} bank balance on {date}: give fxEurGbp/fxUsdGbp",
+            bank["currency"].as_str().unwrap_or("?")
+        )));
+    }
+    let amount = |field: &str| {
+        breakdown[field]
+            .as_str()
+            .and_then(parse_decimal)
+            .unwrap_or_default()
+    };
+    let total = amount("accountsGbp") + amount("bankGbp") + amount("receivablesGbp");
+    breakdown["totalGbp"] = json!(total.to_string());
+    Ok((total, breakdown))
 }
 
-fn valued_total(conn: &mut PgConnection, period: NaiveDate) -> Result<Option<Decimal>> {
-    let total: Option<String> = fetch_as(
-        conn,
-        "SELECT to_jsonb(sum(v.value_gbp)::text) AS result
-         FROM dca_pocket_valuations v JOIN dca_pockets pk ON pk.code = v.pocket_code
-         WHERE pk.in_operational_scope AND v.period = ($1->>'period')::date",
-        &json!({ "period": period }),
-    )?;
-    Ok(total.as_deref().and_then(parse_decimal))
+/// Assets of the fund for a closing, at the rates of that closing.
+fn closing_assets(
+    conn: &mut PgConnection,
+    period: NaiveDate,
+    fx_eur: Option<Decimal>,
+    fx_usd: Option<Decimal>,
+) -> Result<(Decimal, Value)> {
+    fund_assets(conn, month_end(period), false, fx_eur, fx_usd)
 }
 
 fn stored_allocations(closing: &ClosingRow) -> Result<Vec<UnitAllocation>> {
@@ -399,16 +494,15 @@ fn check_closing_inputs(
     closing: &ClosingRow,
 ) -> Result<Vec<UnitAllocation>> {
     let allocations = stored_allocations(closing)?;
-    let missing = missing_pockets(conn, period)?;
-    if !missing.is_empty() {
-        return Err(invalid(format!(
-            "AL-11: pockets not valued: {}",
-            missing.join(", ")
-        )));
-    }
-    if valued_total(conn, period)? != dec_opt(&closing.total_assets) {
+    let (total_assets, _) = closing_assets(
+        conn,
+        period,
+        dec_opt(&closing.fx_eur_gbp),
+        dec_opt(&closing.fx_usd_gbp),
+    )?;
+    if Some(total_assets) != dec_opt(&closing.total_assets) {
         return Err(invalid(
-            "Pocket valuations changed since the computation: run compute_closing again",
+            "The fund assets changed since the computation: run compute_closing again",
         ));
     }
     let payments = period_payments(conn, period)?;
@@ -469,14 +563,29 @@ impl DcaRepository {
                 'activeMonthlyCommitment', (SELECT COALESCE(sum(monthly_amount), 0) FROM dca_subscriptions
                                             WHERE status = 'active' AND subscriber_status = 'active'),
                 'unitsOutstanding', (SELECT COALESCE(sum(units), 0) FROM dca_unit_ledger),
+                'dcaUnits', (SELECT COALESCE(sum(units), 0) FROM dca_unit_ledger WHERE user_id IS NOT NULL),
                 'unattributedUnits', (SELECT COALESCE(sum(units), 0) FROM dca_unit_ledger WHERE user_id IS NULL),
                 'latestPrice', {LATEST_PRICE_SQL},
                 'unmatchedPayments', (SELECT count(*) FROM dca_contributions
-                                      WHERE status = 'unmatched' OR (status = 'cashed' AND user_id IS NULL)),
-                'openReceivables', (SELECT count(*) FROM dca_charges WHERE receivable_status = 'open')
+                                      WHERE status = 'unmatched' OR (status = 'cashed' AND user_id IS NULL))
             ) AS result"
         );
         Ok(fetch(&mut conn, &sql, &json!({}))?.unwrap_or(Value::Null))
+    }
+
+    /// Assets of the whole fund (Orus accounts, bank, open receivables) at a
+    /// date, or today with the live bank balances.
+    pub fn get_fund_assets(&self, args: &Value) -> Result<Value> {
+        let date = date_arg(args, "date")?;
+        let mut conn = self.conn()?;
+        let (_, breakdown) = fund_assets(
+            &mut conn,
+            date.unwrap_or_else(|| Utc::now().date_naive()),
+            date.is_none(),
+            dec_arg(args, "fxEurGbp")?,
+            dec_arg(args, "fxUsdGbp")?,
+        )?;
+        Ok(breakdown)
     }
 
     pub fn find_shareholders(&self, args: &Value) -> Result<Value> {
@@ -566,11 +675,9 @@ impl DcaRepository {
                        n.fund_nav AS \"navGbp\", n.units_open AS \"unitsOpen\", n.units_close AS \"unitsClose\",
                        n.share_value AS price, n.fund_return_pct AS \"returnPct\", n.provisional,
                        n.document_reference AS \"documentReference\", n.locked_at AS \"publishedAt\",
-                       n.validated_by AS \"validatedBy\", n.published_by AS \"publishedBy\",
-                       (SELECT count(*) FROM dca_pocket_valuations v WHERE v.period = n.period) AS \"valuedPockets\"
+                       n.validated_by AS \"validatedBy\", n.published_by AS \"publishedBy\"
                 FROM dca_nav_monthly n
-                WHERE n.status <> 'draft' OR n.share_value IS NOT NULL
-                   OR EXISTS (SELECT 1 FROM dca_pocket_valuations v WHERE v.period = n.period)) x";
+                WHERE n.status <> 'draft' OR n.share_value IS NOT NULL) x";
         Ok(fetch(&mut conn, sql, &json!({}))?.unwrap_or(json!([])))
     }
 
@@ -579,14 +686,7 @@ impl DcaRepository {
         let mut conn = self.conn()?;
         let sql = "SELECT jsonb_build_object(
                 'closing', to_jsonb(n),
-                'valuations', (SELECT COALESCE(jsonb_agg(to_jsonb(v) || jsonb_build_object('label', pk.label,
-                                      'inOperationalScope', pk.in_operational_scope) ORDER BY pk.sort_order), '[]')
-                               FROM dca_pocket_valuations v JOIN dca_pockets pk ON pk.code = v.pocket_code
-                               WHERE v.period = n.period),
-                'missingPockets', (SELECT COALESCE(jsonb_agg(pk.code ORDER BY pk.sort_order), '[]')
-                                   FROM dca_pockets pk WHERE pk.in_operational_scope AND NOT EXISTS (
-                                       SELECT 1 FROM dca_pocket_valuations v
-                                       WHERE v.period = n.period AND v.pocket_code = pk.code)),
+                'assetBreakdown', n.controls->'assetBreakdown',
                 'payments', (SELECT COALESCE(jsonb_agg(to_jsonb(k) ORDER BY k.cutoff_group DESC, k.value_date), '[]')
                              FROM dca_contributions k WHERE k.period = n.period),
                 'register', (SELECT COALESCE(jsonb_agg(to_jsonb(l) ORDER BY l.created_at), '[]')
@@ -672,16 +772,6 @@ impl DcaRepository {
         .unwrap_or(json!([])))
     }
 
-    pub fn list_pockets(&self) -> Result<Value> {
-        let mut conn = self.conn()?;
-        let sql =
-            "SELECT COALESCE(jsonb_agg(to_jsonb(pk) || jsonb_build_object('latestValuation', (
-                    SELECT to_jsonb(v) FROM dca_pocket_valuations v WHERE v.pocket_code = pk.code
-                    ORDER BY v.period DESC LIMIT 1)) ORDER BY pk.sort_order), '[]') AS result
-            FROM dca_pockets pk";
-        Ok(fetch(&mut conn, sql, &json!({}))?.unwrap_or(json!([])))
-    }
-
     pub fn get_alerts(&self) -> Result<Value> {
         let mut conn = self.conn()?;
         let today = Utc::now().date_naive();
@@ -707,15 +797,6 @@ impl DcaRepository {
                         'totalAssets', total_assets_gbp::text, 'reconciliationGap', reconciliation_gap_gbp::text,
                         'anomalyComment', anomaly_comment)), '[]')
                     FROM dca_nav_monthly WHERE status <> 'draft' OR share_value IS NOT NULL),
-                'valuations', (SELECT COALESCE(jsonb_agg(jsonb_build_object('period', n.period,
-                        'missingPockets', (SELECT COALESCE(jsonb_agg(pk.code), '[]') FROM dca_pockets pk
-                            WHERE pk.in_operational_scope AND NOT EXISTS (SELECT 1 FROM dca_pocket_valuations v
-                                WHERE v.period = n.period AND v.pocket_code = pk.code)),
-                        'secondaryPockets', (SELECT COALESCE(jsonb_agg(v.pocket_code), '[]') FROM dca_pocket_valuations v
-                            WHERE v.period = n.period AND v.source_quality = 'secondary'))), '[]')
-                    FROM dca_nav_monthly n WHERE n.status <> 'published'
-                      AND (n.share_value IS NOT NULL OR EXISTS (SELECT 1 FROM dca_pocket_valuations v
-                           WHERE v.period = n.period))),
                 'openReceivables', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', id, 'label', label,
                         'openedPeriod', COALESCE(opened_period, period),
                         'hasDecision', COALESCE(trim(decision), '') <> '')), '[]')
@@ -757,18 +838,6 @@ impl DcaRepository {
                 .and_then(Value::as_str)
                 .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
         };
-        let strings_of = |v: &Value, field: &str| -> Vec<String> {
-            v.get(field)
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-
         let snapshot = AlertSnapshot {
             today,
             params: params.alert_params(),
@@ -802,16 +871,6 @@ impl DcaRepository {
                         total_assets: decimal_of(v, "totalAssets"),
                         reconciliation_gap: decimal_of(v, "reconciliationGap"),
                         anomaly_comment: text_of(v, "anomalyComment"),
-                    })
-                })
-                .collect(),
-            valuations: from(parse("valuations")?)?
-                .iter()
-                .filter_map(|v| {
-                    Some(ValuationFacts {
-                        period: date_of(v, "period")?,
-                        missing_pockets: strings_of(v, "missingPockets"),
-                        secondary_pockets: strings_of(v, "secondaryPockets"),
                     })
                 })
                 .collect(),
@@ -1246,89 +1305,6 @@ impl DcaRepository {
         })
     }
 
-    // ----- Pockets and valuations -------------------------------------------------
-
-    pub fn upsert_pocket(&self, args: &Value) -> Result<Value> {
-        let code = required_str(args, "code")?;
-        enum_arg(args, "sourceQuality", &SOURCE_QUALITIES)?;
-        currency_arg(args, "nativeCurrency")?;
-        let mut conn = self.conn()?;
-        let sql = "INSERT INTO dca_pockets AS pk (code, label, native_currency, valuation_source, source_quality,
-                in_operational_scope, account_ids, sort_order)
-            VALUES ($1->>'code', COALESCE($1->>'label', $1->>'code'), COALESCE(upper($1->>'nativeCurrency'), 'GBP'),
-                $1->>'valuationSource', COALESCE($1->>'sourceQuality', 'secondary'),
-                COALESCE(($1->>'inOperationalScope')::boolean, true),
-                ARRAY(SELECT jsonb_array_elements_text(COALESCE($1->'accountIds', '[]'))),
-                COALESCE(($1->>'sortOrder')::int, (SELECT COALESCE(max(sort_order), 0) + 1 FROM dca_pockets)))
-            ON CONFLICT (code) DO UPDATE SET
-                label = COALESCE($1->>'label', pk.label),
-                native_currency = COALESCE(upper($1->>'nativeCurrency'), pk.native_currency),
-                valuation_source = COALESCE($1->>'valuationSource', pk.valuation_source),
-                source_quality = COALESCE($1->>'sourceQuality', pk.source_quality),
-                in_operational_scope = COALESCE(($1->>'inOperationalScope')::boolean, pk.in_operational_scope),
-                account_ids = CASE WHEN $1 ? 'accountIds'
-                    THEN ARRAY(SELECT jsonb_array_elements_text($1->'accountIds')) ELSE pk.account_ids END,
-                sort_order = COALESCE(($1->>'sortOrder')::int, pk.sort_order)
-            RETURNING to_jsonb(pk.*) AS result";
-        let mut params = args.clone();
-        params["code"] = json!(code);
-        fetch_required(&mut conn, sql, &params, "The pocket could not be saved")
-    }
-
-    /// Values a pocket at a closing (INV-2). The GBP value is given, or derived
-    /// from the native amount and its rate.
-    pub fn set_pocket_valuation(&self, args: &Value) -> Result<Value> {
-        let period = required_period(args, "period")?;
-        let pocket = required_str(args, "pocketCode")?;
-        let quality = enum_arg(args, "sourceQuality", &SOURCE_QUALITIES)?;
-        let native_amount = dec_arg(args, "nativeAmount")?;
-        let fx_rate = dec_arg(args, "fxRate")?;
-        let mut conn = self.conn()?;
-        transaction(&mut conn, |conn| {
-            let native_currency: Option<String> = fetch_as(
-                conn,
-                "SELECT to_jsonb(native_currency) AS result FROM dca_pockets WHERE code = $1->>'code'",
-                &json!({ "code": pocket }),
-            )?;
-            let native_currency =
-                native_currency.ok_or_else(|| invalid(format!("Unknown pocket {pocket}")))?;
-            let value_gbp = match dec_arg(args, "valueGbp")? {
-                Some(v) => v,
-                None => native_amount
-                    .and_then(|a| to_gbp(a, &native_currency, None, fx_rate))
-                    .ok_or_else(|| invalid("Give valueGbp, or nativeAmount with its fxRate"))?,
-            };
-            ensure_open_closing(conn, period)?;
-            fetch_required(
-                conn,
-                "INSERT INTO dca_pocket_valuations AS v (period, pocket_code, native_amount, fx_rate, value_gbp,
-                     quote_date, source, source_quality, limit_comment)
-                 VALUES (($1->>'period')::date, $1->>'pocketCode', ($1->>'nativeAmount')::numeric,
-                     ($1->>'fxRate')::numeric, ($1->>'valueGbp')::numeric, ($1->>'quoteDate')::date, $1->>'source',
-                     COALESCE($1->>'sourceQuality', (SELECT source_quality FROM dca_pockets WHERE code = $1->>'pocketCode')),
-                     $1->>'limitComment')
-                 ON CONFLICT (period, pocket_code) DO UPDATE SET
-                     native_amount = EXCLUDED.native_amount, fx_rate = EXCLUDED.fx_rate,
-                     value_gbp = EXCLUDED.value_gbp, quote_date = EXCLUDED.quote_date,
-                     source = COALESCE(EXCLUDED.source, v.source), source_quality = EXCLUDED.source_quality,
-                     limit_comment = COALESCE(EXCLUDED.limit_comment, v.limit_comment)
-                 RETURNING to_jsonb(v.*) AS result",
-                &json!({
-                    "period": period,
-                    "pocketCode": pocket,
-                    "nativeAmount": opt_text(native_amount),
-                    "fxRate": opt_text(fx_rate),
-                    "valueGbp": value_gbp.to_string(),
-                    "quoteDate": date_arg(args, "quoteDate")?.unwrap_or(month_end(period)),
-                    "source": str_arg(args, "source"),
-                    "sourceQuality": quality,
-                    "limitComment": str_arg(args, "limitComment"),
-                }),
-                "The valuation could not be saved",
-            )
-        })
-    }
-
     // ----- Charges and internal flows ---------------------------------------------
 
     pub fn record_charge(&self, args: &Value, default_actor: &str) -> Result<Value> {
@@ -1417,7 +1393,7 @@ impl DcaRepository {
         fetch_required(&mut conn, sql, &params, &format!("No charge {id}"))
     }
 
-    /// Records a transfer between pockets (BR-19). Returns AL-07 when its cost
+    /// Records a transfer between fund accounts (BR-19). Returns AL-07 when its cost
     /// exceeds the threshold without justification.
     pub fn record_internal_flow(&self, args: &Value, default_actor: &str) -> Result<Value> {
         let period = required_period(args, "period")?;
@@ -1506,8 +1482,8 @@ impl DcaRepository {
 
     // ----- Closings ------------------------------------------------------------------
 
-    /// Computes a closing as a draft from its pocket valuations and payments
-    /// (BR-10 to BR-13). Nothing is published.
+    /// Computes a fund closing as a draft from the fund assets at month end and
+    /// the payments (BR-10 to BR-13). Nothing is published.
     pub fn compute_closing(&self, args: &Value) -> Result<Value> {
         let period = required_period(args, "period")?;
         let method = match str_arg(args, "method") {
@@ -1527,18 +1503,9 @@ impl DcaRepository {
                     ))
                 })?;
 
-            let missing = missing_pockets(conn, period)?;
-            if !missing.is_empty() {
-                return Err(invalid(format!(
-                    "AL-11: pockets not valued: {}",
-                    missing.join(", ")
-                )));
-            }
-            let total_assets =
-                valued_total(conn, period)?.ok_or_else(|| invalid("No pocket valued"))?;
-
             let fx_eur = dec_arg(args, "fxEurGbp")?.or_else(|| dec_opt(&closing.fx_eur_gbp));
             let fx_usd = dec_arg(args, "fxUsdGbp")?.or_else(|| dec_opt(&closing.fx_usd_gbp));
+            let (total_assets, asset_breakdown) = closing_assets(conn, period, fx_eur, fx_usd)?;
             // A payment is converted at the closing rate of the month it was cashed in (BR-03).
             let rate_for = |group: &str, currency: &str| -> Option<Decimal> {
                 let (eur, usd) = if group == "B" {
@@ -1615,6 +1582,7 @@ impl DcaRepository {
                 "allocations": result.allocations,
                 "inv1Gap": inv1_gap,
                 "inv2TotalAssets": total_assets,
+                "assetBreakdown": asset_breakdown,
                 "computedAt": Utc::now(),
             });
             let reconciliation_gap = dec_arg(args, "reconciliationGapGbp")?;
