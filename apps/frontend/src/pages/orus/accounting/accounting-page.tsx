@@ -10,7 +10,7 @@ import { Icons } from "@wealthfolio/ui";
 import { Suspense, useMemo } from "react";
 
 import { FundChargesView, FundClosingsView } from "../shareholder/views";
-import { AccountingTreasuryView, AccountingOverviewView } from "./views";
+import { AccountingTreasuryView, AccountingTransactionsView, AccountingOverviewView } from "./views";
 
 // Loading skeleton
 const DashboardLoader = () => (
@@ -45,6 +45,16 @@ export default function AccountingPage() {
         content: (
           <Suspense fallback={<DashboardLoader />}>
             <AccountingTreasuryView />
+          </Suspense>
+        ),
+      },
+      {
+        value: "transactions",
+        label: "Transactions",
+        icon: Icons.ArrowRightLeft,
+        content: (
+          <Suspense fallback={<DashboardLoader />}>
+            <AccountingTransactionsView />
           </Suspense>
         ),
       },
