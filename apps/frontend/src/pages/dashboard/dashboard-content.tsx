@@ -1,4 +1,5 @@
 import { HistoryChart } from "@/components/history-chart";
+import { useDcaQuery } from "@/features/orus-integration";
 import { useHapticFeedback } from "@/hooks";
 import { useHoldings } from "@/hooks/use-holdings";
 import { useValuationHistory } from "@/hooks/use-valuation-history";
@@ -14,6 +15,7 @@ import { calculatePerformanceMetrics } from "@/lib/utils";
 import { PortfolioUpdateTrigger } from "@/pages/dashboard/portfolio-update-trigger";
 import type { TimePeriod as UITimePeriod } from "@wealthfolio/ui";
 import {
+  formatAmount,
   GainAmount,
   GainPercent,
   getInitialIntervalData,
@@ -59,7 +61,7 @@ export function DashboardContent() {
   }, [allHoldings]);
 
   // Total portfolio value (includes cash, excludes alternative assets)
-  const totalValue = useMemo(() => {
+  const holdingsValue = useMemo(() => {
     if (!allHoldings) return 0;
     return allHoldings
       .filter((h) => {
@@ -68,10 +70,18 @@ export function DashboardContent() {
       .reduce((acc, holding) => acc + (holding.marketValue?.base ?? 0), 0);
   }, [allHoldings]);
 
-  const { valuationHistory, isLoading: isValuationHistoryLoading } = useValuationHistory(dateRange);
-
   const { settings } = useSettingsContext();
   const baseCurrency = settings?.baseCurrency ?? "USD";
+
+  // The Revolut bank cash is a fund asset held outside the Orus accounts.
+  const fundAssets = useDcaQuery<{ bankGbp?: string }>("get_fund_assets");
+  const bankValue =
+    baseCurrency === "GBP" && fundAssets.data?.bankGbp != null
+      ? Number(fundAssets.data.bankGbp)
+      : null;
+  const totalValue = holdingsValue + (bankValue ?? 0);
+
+  const { valuationHistory, isLoading: isValuationHistoryLoading } = useValuationHistory(dateRange);
 
   // Calculate gainLossAmount and simpleReturn from valuationHistory
   const { gainLossAmount, simpleReturn } = useMemo(() => {
@@ -115,11 +125,17 @@ export function DashboardContent() {
           <div className="flex items-start gap-2">
             <div>
               <Balance
-                isLoading={isHoldingsLoading}
+                isLoading={isHoldingsLoading || fundAssets.isLoading}
                 targetValue={totalValue}
                 currency={baseCurrency}
                 displayCurrency={true}
               />
+              <div className="text-muted-foreground text-xs">
+                {bankValue != null
+                  ? `dont trésorerie bancaire ${formatAmount(bankValue, baseCurrency)}`
+                  : !fundAssets.isLoading &&
+                    "Trésorerie bancaire : indisponible (non incluse dans le total)"}
+              </div>
               <div className="text-md flex space-x-3">
                 {isValuationHistoryLoading && !valuationHistory ? (
                   <div className="flex items-center gap-3 pt-1">

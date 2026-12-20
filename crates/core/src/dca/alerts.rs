@@ -71,16 +71,6 @@ pub struct ClosingFacts {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ValuationFacts {
-    pub period: NaiveDate,
-    /// In-scope pockets without a valuation for the period.
-    pub missing_pockets: Vec<String>,
-    /// Valued pockets whose source is secondary.
-    pub secondary_pockets: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ReceivableFacts {
     pub id: String,
     pub label: String,
@@ -105,8 +95,6 @@ pub struct AlertSnapshot {
     pub subscribers: Vec<SubscriberFacts>,
     pub payments: Vec<PaymentFacts>,
     pub closings: Vec<ClosingFacts>,
-    /// Valuation coverage of the closings not yet published.
-    pub valuations: Vec<ValuationFacts>,
     pub open_receivables: Vec<ReceivableFacts>,
     pub flows: Vec<FlowFacts>,
     /// Programme costs charged over the last twelve months, in GBP.
@@ -235,28 +223,6 @@ pub fn evaluate_alerts(snapshot: &AlertSnapshot) -> Vec<DcaAlert> {
         ));
     }
 
-    for v in &snapshot.valuations {
-        for pocket in &v.missing_pockets {
-            alerts.push(alert(
-                "AL-11",
-                Blocking,
-                format!("Closing {}: pocket {pocket} is not valued", v.period),
-                Some(v.period.to_string()),
-            ));
-        }
-        for pocket in &v.secondary_pockets {
-            alerts.push(alert(
-                "AL-12",
-                Info,
-                format!(
-                    "Closing {}: pocket {pocket} is valued from a secondary source",
-                    v.period
-                ),
-                Some(v.period.to_string()),
-            ));
-        }
-    }
-
     for r in &snapshot.open_receivables {
         let age = months_between(r.opened_period, first_of_month(today));
         if age >= params.receivable_threshold_closings && !r.has_decision {
@@ -347,7 +313,6 @@ mod tests {
                 reconciliation_gap: None,
                 anomaly_comment: None,
             }],
-            valuations: vec![],
             open_receivables: vec![],
             flows: vec![],
             annual_costs_gbp: dec!(0),

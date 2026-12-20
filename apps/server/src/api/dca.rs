@@ -59,7 +59,6 @@ fn merge(base: Value, extra: Value) -> Value {
 
 const PERIOD: &str = "Closing month, YYYY-MM (or any date of the month)";
 const PAYMENT_STATUSES: [&str; 5] = ["expected", "cashed", "unmatched", "rejected", "refunded"];
-const SOURCE_QUALITIES: [&str; 3] = ["primary_auditable", "primary_partial", "secondary"];
 const RECEIVABLE_STATUSES: [&str; 4] = ["not_applicable", "open", "settled", "impaired"];
 const DOCUMENT_TYPES: [&str; 3] = ["nav_closing", "statement", "other"];
 const SUPPORT_STATUSES: [&str; 3] = ["open", "answered", "closed"];
@@ -138,7 +137,7 @@ pub fn actions() -> Vec<DcaAction> {
         },
         DcaAction {
             name: "get_closing",
-            description: "Full detail of one closing: pocket valuations, payments of groups A and B, controls.",
+            description: "Full detail of one fund closing: asset breakdown (accounts, bank, receivables), payments of groups A and B, controls.",
             write: false,
             schema: object(json!({ "period": period() }), &["period"]),
         },
@@ -159,15 +158,23 @@ pub fn actions() -> Vec<DcaAction> {
         },
         DcaAction {
             name: "list_internal_flows",
-            description: "Transfers between pockets, with their costs.",
+            description: "Transfers between fund accounts, with their costs.",
             write: false,
             schema: object(json!({ "period": period() }), &[]),
         },
         DcaAction {
-            name: "list_pockets",
-            description: "Pockets (sub-portfolios) composing the programme assets, with their latest valuation.",
+            name: "get_fund_assets",
+            description: "Assets of the whole fund in GBP: Orus accounts, Revolut bank balances and open receivables. \
+                Without date: today with the live bank balances; with a date: the position at the end of that day.",
             write: false,
-            schema: object(json!({}), &[]),
+            schema: object(
+                json!({
+                    "date": string("YYYY-MM-DD (default: today, live bank balances)"),
+                    "fxEurGbp": number("EUR->GBP rate override"),
+                    "fxUsdGbp": number("USD->GBP rate override")
+                }),
+                &[],
+            ),
         },
         DcaAction {
             name: "get_alerts",
@@ -259,43 +266,6 @@ pub fn actions() -> Vec<DcaAction> {
             schema: object(merge(json!({ "paymentId": string("Payment id") }), payment_fields), &["paymentId"]),
         },
         DcaAction {
-            name: "upsert_pocket",
-            description: "Creates or updates a pocket (sub-portfolio) of the programme assets.",
-            write: true,
-            schema: object(
-                json!({
-                    "code": string("Unique pocket code"),
-                    "label": string("Label"),
-                    "nativeCurrency": string("Currency of the pocket"),
-                    "valuationSource": string("Where the value comes from"),
-                    "sourceQuality": choice(&SOURCE_QUALITIES),
-                    "inOperationalScope": json!({ "type": "boolean" }),
-                    "accountIds": json!({ "type": "array", "items": { "type": "string" } }),
-                    "sortOrder": json!({ "type": "integer" })
-                }),
-                &["code"],
-            ),
-        },
-        DcaAction {
-            name: "set_pocket_valuation",
-            description: "Values a pocket for a closing (GBP value, or native amount and rate). Frozen once published.",
-            write: true,
-            schema: object(
-                json!({
-                    "period": period(),
-                    "pocketCode": string("Pocket code"),
-                    "valueGbp": number("Value in GBP"),
-                    "nativeAmount": number("Value in the pocket currency"),
-                    "fxRate": number("Rate to GBP"),
-                    "sourceQuality": choice(&SOURCE_QUALITIES),
-                    "quoteDate": string("YYYY-MM-DD"),
-                    "source": string("Source"),
-                    "limitComment": string("Known limits of the valuation")
-                }),
-                &["period", "pocketCode"],
-            ),
-        },
-        DcaAction {
             name: "record_charge",
             description: "Records a programme charge (borne by the fund or reinvoiced).",
             write: true,
@@ -309,13 +279,13 @@ pub fn actions() -> Vec<DcaAction> {
         },
         DcaAction {
             name: "record_internal_flow",
-            description: "Records a transfer between two pockets and its costs (warns above the cost threshold).",
+            description: "Records a transfer between two fund accounts and its costs (warns above the cost threshold).",
             write: true,
             schema: object(
                 json!({
                     "period": period(),
-                    "fromPocket": string("Source pocket code"),
-                    "toPocket": string("Destination pocket code"),
+                    "fromPocket": string("Source account (e.g. Revolut, Interactive Brokers)"),
+                    "toPocket": string("Destination account"),
                     "amount": number("Amount"),
                     "currency": string("Currency (default GBP)"),
                     "fxRate": number("Rate to GBP"),
@@ -347,8 +317,9 @@ pub fn actions() -> Vec<DcaAction> {
         },
         DcaAction {
             name: "compute_closing",
-            description: "Computes (or recomputes) the draft closing of a month: NAV, unit price, units issued, fees, controls. \
-                The previous closing must be published and every pocket valued.",
+            description: "Computes (or recomputes) the draft fund closing of a month: fund assets (Orus accounts at month end, \
+                Revolut bank balances, open receivables), NAV, unit price, units issued, fees, controls. \
+                The previous closing must be published.",
             write: true,
             schema: object(
                 json!({
@@ -746,15 +717,13 @@ fn dispatch(
         "get_register" => repo.get_register(args),
         "list_charges" => repo.list_charges(args),
         "list_internal_flows" => repo.list_internal_flows(args),
-        "list_pockets" => repo.list_pockets(),
+        "get_fund_assets" => repo.get_fund_assets(args),
         "get_alerts" => repo.get_alerts(),
         "list_distributions" => repo.list_distributions(args),
         "update_program" => repo.update_program(args),
         "upsert_subscriber" => repo.upsert_subscriber(args),
         "record_payment" => repo.record_payment(args),
         "update_payment" => repo.update_payment(args, actor),
-        "upsert_pocket" => repo.upsert_pocket(args),
-        "set_pocket_valuation" => repo.set_pocket_valuation(args),
         "record_charge" => repo.record_charge(args, actor),
         "update_charge" => repo.update_charge(args),
         "record_internal_flow" => repo.record_internal_flow(args, actor),

@@ -62,6 +62,7 @@ import {
 
 import { useShareholderAdmin, DOCUMENT_TYPES } from "@/features/orus-integration";
 import type { OrusShareholderWithProfile, OrusShareholderParticipation, OrusShareholderDocumentRequest, OrusShareholderDocument } from "@/features/orus-integration";
+import { PeSubfundValuations } from "./pe-subfund-valuations";
 
 type DocumentType = typeof DOCUMENT_TYPES[number];
 
@@ -457,7 +458,7 @@ export function ShareholderAdminPanel() {
                 <div>
                   <CardTitle className="text-left">Gestion des Actionnaires</CardTitle>
                   <CardDescription className="text-left">
-                    {shareholders.length} actionnaire(s) • {formatCurrency(totalValue, "EUR")} total
+                    {shareholders.length} actionnaire(s) • {formatCurrency(totalValue, "GBP")} total
                     • {totalShares.toLocaleString()} parts
                   </CardDescription>
                 </div>
@@ -493,6 +494,7 @@ export function ShareholderAdminPanel() {
               </div>
             ) : (
               <div className="space-y-4">
+                <PeSubfundValuations totalShares={totalShares} />
                 <Table>
                   <TableHeader>
                     <TableRow>

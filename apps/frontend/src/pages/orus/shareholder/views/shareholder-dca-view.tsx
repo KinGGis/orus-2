@@ -123,8 +123,7 @@ interface Field {
     | "select"
     | "textarea"
     | "checkbox"
-    | "shareholder"
-    | "pocket";
+    | "shareholder";
   options?: string[];
   required?: boolean;
 }
@@ -140,24 +139,6 @@ function ShareholderSelect({ value, onChange }: { value: string; onChange: (v: s
         {(data ?? []).map((s) => (
           <SelectItem key={s.userId} value={s.userId}>
             {s.name ?? s.email} {s.dcaStatus ? `· DCA ${s.dcaStatus}` : ""}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
-function PocketSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const { data } = useDcaQuery<Row[]>("list_pockets");
-  return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger>
-        <SelectValue placeholder="Choisir une poche" />
-      </SelectTrigger>
-      <SelectContent>
-        {(data ?? []).map((p) => (
-          <SelectItem key={p.code} value={p.code}>
-            {p.label} ({p.code})
           </SelectItem>
         ))}
       </SelectContent>
@@ -281,8 +262,6 @@ function ActionButton({
                   </Select>
                 ) : field.type === "shareholder" ? (
                   <ShareholderSelect value={values[field.name] ?? ""} onChange={set(field.name)} />
-                ) : field.type === "pocket" ? (
-                  <PocketSelect value={values[field.name] ?? ""} onChange={set(field.name)} />
                 ) : field.type === "textarea" ? (
                   <Textarea
                     value={values[field.name] ?? ""}
@@ -324,7 +303,6 @@ function ActionButton({
 
 const CURRENCIES = ["GBP", "EUR", "USD"];
 const PAYMENT_STATUSES = ["expected", "cashed", "unmatched", "rejected", "refunded"];
-const SOURCE_QUALITIES = ["primary_auditable", "primary_partial", "secondary"];
 
 const SUBSCRIBER_FIELDS: Field[] = [
   { name: "userId", label: "Actionnaire", type: "shareholder", required: true },
@@ -392,8 +370,8 @@ const CHARGE_FIELDS: Field[] = [
 
 const FLOW_FIELDS: Field[] = [
   { name: "period", label: "Mois", type: "month", required: true },
-  { name: "fromPocket", label: "Poche source", type: "pocket", required: true },
-  { name: "toPocket", label: "Poche destination", type: "pocket", required: true },
+  { name: "fromPocket", label: "Compte source (ex. Revolut, Interactive Brokers)", required: true },
+  { name: "toPocket", label: "Compte destination", required: true },
   { name: "amount", label: "Montant", type: "number", required: true },
   { name: "currency", label: "Devise", type: "select", options: CURRENCIES },
   { name: "fxRate", label: "Taux vers GBP", type: "number" },
@@ -402,38 +380,6 @@ const FLOW_FIELDS: Field[] = [
   { name: "feesFxRate", label: "Taux des frais vers GBP", type: "number" },
   { name: "flowDate", label: "Date", type: "date" },
   { name: "justification", label: "Justification", type: "textarea" },
-];
-
-const POCKET_FIELDS: Field[] = [
-  { name: "code", label: "Code", required: true },
-  { name: "label", label: "Libellé" },
-  { name: "nativeCurrency", label: "Devise", type: "select", options: [...CURRENCIES, "USDT"] },
-  { name: "valuationSource", label: "Source de valorisation" },
-  {
-    name: "sourceQuality",
-    label: "Qualité de la source",
-    type: "select",
-    options: SOURCE_QUALITIES,
-  },
-  { name: "inOperationalScope", label: "Dans le périmètre", type: "checkbox" },
-  { name: "sortOrder", label: "Ordre", type: "number" },
-];
-
-const VALUATION_FIELDS: Field[] = [
-  { name: "period", label: "Mois de clôture", type: "month", required: true },
-  { name: "pocketCode", label: "Poche", type: "pocket", required: true },
-  { name: "valueGbp", label: "Valeur GBP", type: "number" },
-  { name: "nativeAmount", label: "Valeur en devise de la poche", type: "number" },
-  { name: "fxRate", label: "Taux vers GBP", type: "number" },
-  {
-    name: "sourceQuality",
-    label: "Qualité de la source",
-    type: "select",
-    options: SOURCE_QUALITIES,
-  },
-  { name: "quoteDate", label: "Date de cotation", type: "date" },
-  { name: "source", label: "Source" },
-  { name: "limitComment", label: "Limites connues", type: "textarea" },
 ];
 
 const COMPUTE_FIELDS: Field[] = [
@@ -567,17 +513,11 @@ function OverviewTab() {
       <Loading loading={overview.isLoading} error={overview.error}>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Kpi
-            label="Valeur de la part"
-            value={gbp(o.latestClosing?.share_value)}
-            hint={`Clôture publiée ${month(o.latestClosing?.period)}`}
-          />
-          <Kpi label="NAV du programme" value={gbp(o.latestClosing?.fund_nav)} />
-          <Kpi
-            label="Parts en circulation"
-            value={num(o.unitsOutstanding, 6)}
+            label="Parts financées (DCA)"
+            value={num(o.dcaUnits, 6)}
             hint={
               Number(o.unattributedUnits)
-                ? `${num(o.unattributedUnits, 6)} non attribuées`
+                ? `${num(o.unitsOutstanding, 6)} au registre, dont ${num(o.unattributedUnits, 6)} non attribuées`
                 : undefined
             }
           />
@@ -598,7 +538,6 @@ function OverviewTab() {
               .join(" · ")}
           />
           <Kpi label="Paiements non rapprochés" value={o.unmatchedPayments ?? 0} />
-          <Kpi label="Créances ouvertes" value={o.openReceivables ?? 0} />
         </div>
       </Loading>
 
@@ -868,6 +807,69 @@ function PaymentsTab() {
   );
 }
 
+function AssetBreakdown({ data }: { data: Row }) {
+  const accounts = (data.accounts ?? []) as Row[];
+  const bank = ((data.bank ?? []) as Row[]).filter((b) => Number(b.balance) !== 0);
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Actif au {day(data.asOf)}</TableHead>
+          <TableHead className="text-right">Valeur native</TableHead>
+          <TableHead className="text-right">Taux</TableHead>
+          <TableHead className="text-right">GBP</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {accounts.map((a) => (
+          <TableRow key={a.accountId}>
+            <TableCell>
+              {a.name}
+              {a.missing ? (
+                <span className="text-destructive text-xs"> · non valorisé</span>
+              ) : (
+                a.valuationDate !== data.asOf && (
+                  <span className="text-muted-foreground text-xs"> · au {day(a.valuationDate)}</span>
+                )
+              )}
+            </TableCell>
+            <TableCell className="text-right">
+              {a.value != null ? `${num(a.value)} ${a.currency}` : "—"}
+            </TableCell>
+            <TableCell className="text-right">{a.fxRate != null ? num(a.fxRate, 4) : "—"}</TableCell>
+            <TableCell className="text-right">{gbp(a.valueGbp)}</TableCell>
+          </TableRow>
+        ))}
+        {bank.map((b) => (
+          <TableRow key={`${b.name}-${b.currency}`}>
+            <TableCell>
+              Banque Revolut · {b.name}
+              {b.missingRate && <span className="text-destructive text-xs"> · taux manquant</span>}
+            </TableCell>
+            <TableCell className="text-right">
+              {num(b.balance)} {b.currency}
+            </TableCell>
+            <TableCell className="text-right">{b.fxRate != null ? num(b.fxRate, 4) : "—"}</TableCell>
+            <TableCell className="text-right">{gbp(b.valueGbp)}</TableCell>
+          </TableRow>
+        ))}
+        <TableRow>
+          <TableCell>Créances ouvertes ({data.receivablesCount ?? 0})</TableCell>
+          <TableCell />
+          <TableCell />
+          <TableCell className="text-right">{gbp(data.receivablesGbp)}</TableCell>
+        </TableRow>
+        <TableRow className="font-semibold">
+          <TableCell>Total des actifs du fonds</TableCell>
+          <TableCell />
+          <TableCell />
+          <TableCell className="text-right">{gbp(data.totalGbp)}</TableCell>
+        </TableRow>
+      </TableBody>
+    </Table>
+  );
+}
+
 function ClosingDetail({ period }: { period: string }) {
   const [open, setOpen] = useState(false);
   const detail = useDcaQuery<Row>("get_closing", { period }, open);
@@ -886,36 +888,13 @@ function ClosingDetail({ period }: { period: string }) {
             </DialogDescription>
           </DialogHeader>
           <Loading loading={detail.isLoading} error={detail.error}>
-            {((d.missingPockets ?? []) as string[]).length > 0 && (
-              <p className="text-destructive text-sm">
-                Poches non valorisées : {(d.missingPockets as string[]).join(", ")}
+            {d.assetBreakdown ? (
+              <AssetBreakdown data={d.assetBreakdown as Row} />
+            ) : (
+              <p className="text-muted-foreground text-sm">
+                Clôture antérieure au calcul sur les actifs du fonds : pas de décomposition.
               </p>
             )}
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Poche</TableHead>
-                  <TableHead className="text-right">Valeur native</TableHead>
-                  <TableHead className="text-right">GBP</TableHead>
-                  <TableHead>Source</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {((d.valuations ?? []) as Row[]).map((v) => (
-                  <TableRow key={v.pocket_code}>
-                    <TableCell>{v.label}</TableCell>
-                    <TableCell className="text-right">{num(v.native_amount)}</TableCell>
-                    <TableCell className="text-right">{gbp(v.value_gbp)}</TableCell>
-                    <TableCell className="text-xs">
-                      {v.source_quality}
-                      {v.limit_comment && (
-                        <div className="text-muted-foreground">{v.limit_comment}</div>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
             <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
               <Kpi label="Actif" value={gbp(d.closing?.total_assets_gbp)} />
               <Kpi label="NAV" value={gbp(d.closing?.fund_nav)} />
@@ -938,16 +917,10 @@ export function ClosingsTab() {
   const closings = useDcaQuery<Row[]>("list_closings");
   return (
     <Section
-      title="Clôtures mensuelles"
-      description="Valoriser chaque poche, calculer, valider, puis publier. La publication émet les parts et est irréversible."
+      title="Clôtures mensuelles du fonds"
+      description="Le calcul valorise tout le fonds en fin de mois (comptes Orus, banque, créances ouvertes). Le prix de part publié est le prix d'émission de tout nouvel entrant. La publication émet les parts et est irréversible."
       actions={
         <>
-          <ActionButton
-            label="Valoriser une poche"
-            title="Valorisation de poche"
-            action="set_pocket_valuation"
-            fields={VALUATION_FIELDS}
-          />
           <ActionButton
             label="Calculer une clôture"
             title="Calculer une clôture"
@@ -1174,7 +1147,7 @@ export function ChargesTab() {
         actions={
           <ActionButton
             label="Ajouter une charge"
-            title="Charge du programme"
+            title="Charge du fonds"
             action="record_charge"
             fields={CHARGE_FIELDS}
             variant="default"
@@ -1252,7 +1225,7 @@ export function ChargesTab() {
       </Section>
       <Section
         title="Flux internes"
-        description="Transferts entre poches et leurs coûts."
+        description="Transferts entre comptes du fonds et leurs coûts."
         actions={
           <ActionButton
             label="Ajouter un flux"
@@ -1316,83 +1289,6 @@ export function ChargesTab() {
         </Loading>
       </Section>
     </div>
-  );
-}
-
-function PocketsTab() {
-  const pockets = useDcaQuery<Row[]>("list_pockets");
-  return (
-    <Section
-      title="Poches"
-      description="Sous-portefeuilles composant l'actif du programme (INV-2)."
-      actions={
-        <ActionButton
-          label="Ajouter une poche"
-          title="Poche"
-          action="upsert_pocket"
-          fields={POCKET_FIELDS}
-          variant="default"
-        />
-      }
-    >
-      <Loading loading={pockets.isLoading} error={pockets.error}>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Poche</TableHead>
-              <TableHead>Devise</TableHead>
-              <TableHead>Source</TableHead>
-              <TableHead>Dernière valorisation</TableHead>
-              <TableHead />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {(pockets.data ?? []).length === 0 && <Empty cols={5} />}
-            {(pockets.data ?? []).map((p) => (
-              <TableRow key={p.code}>
-                <TableCell>
-                  <div className="font-medium">{p.label}</div>
-                  <div className="text-muted-foreground font-mono text-xs">
-                    {p.code}
-                    {!p.in_operational_scope && " · hors périmètre"}
-                  </div>
-                </TableCell>
-                <TableCell>{p.native_currency}</TableCell>
-                <TableCell className="text-xs">
-                  {p.source_quality}
-                  {p.valuation_source && (
-                    <div className="text-muted-foreground">{p.valuation_source}</div>
-                  )}
-                </TableCell>
-                <TableCell>
-                  {p.latestValuation
-                    ? `${gbp(p.latestValuation.value_gbp)} (${month(p.latestValuation.period)})`
-                    : "—"}
-                </TableCell>
-                <TableCell className="text-right">
-                  <ActionButton
-                    label="Modifier"
-                    title="Poche"
-                    action="upsert_pocket"
-                    fields={POCKET_FIELDS}
-                    initial={{
-                      code: p.code,
-                      label: p.label,
-                      nativeCurrency: p.native_currency,
-                      valuationSource: p.valuation_source,
-                      sourceQuality: p.source_quality,
-                      inOperationalScope: p.in_operational_scope,
-                      sortOrder: p.sort_order,
-                    }}
-                    variant="ghost"
-                  />
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </Loading>
-    </Section>
   );
 }
 
@@ -2412,7 +2308,6 @@ export function ShareholderDcaView() {
         <TabsTrigger value="overview">Synthèse</TabsTrigger>
         <TabsTrigger value="subscribers">Souscripteurs</TabsTrigger>
         <TabsTrigger value="payments">Paiements</TabsTrigger>
-        <TabsTrigger value="pockets">Poches</TabsTrigger>
         <TabsTrigger value="forecast">Prévisionnel</TabsTrigger>
         <TabsTrigger value="settlement">Règlement</TabsTrigger>
         <TabsTrigger value="portal">Portail</TabsTrigger>
@@ -2425,9 +2320,6 @@ export function ShareholderDcaView() {
       </TabsContent>
       <TabsContent value="payments">
         <PaymentsTab />
-      </TabsContent>
-      <TabsContent value="pockets">
-        <PocketsTab />
       </TabsContent>
       <TabsContent value="forecast">
         <ForecastTab />
