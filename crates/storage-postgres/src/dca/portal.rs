@@ -77,7 +77,7 @@ fn audit(
 }
 
 /// Decodes an uploaded document; PDFs must carry the PDF signature.
-fn decode_document(content_base64: &str, mime_type: &str) -> Result<Vec<u8>> {
+pub(super) fn decode_document(content_base64: &str, mime_type: &str) -> Result<Vec<u8>> {
     let payload = content_base64
         .split_once("base64,")
         .map_or(content_base64, |(_, data)| data);

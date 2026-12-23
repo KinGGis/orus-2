@@ -7,6 +7,7 @@ export { ShareholderDocumentsView } from "./shareholder-documents-view";
 export { ShareholderProfileView } from "./shareholder-profile-view";
 export {
   ShareholderDcaView,
+  ShareholderOnboardingView,
   ClosingsTab as FundClosingsView,
   RegisterTab as FundRegisterView,
   ChargesTab as FundChargesView,

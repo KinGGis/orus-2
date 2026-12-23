@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use crate::db::{get_connection, DbPool};
 
+pub mod onboarding;
 mod planning;
 mod portal;
 pub use portal::DcaDocumentFile;

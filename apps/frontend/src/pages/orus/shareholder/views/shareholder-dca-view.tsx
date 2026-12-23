@@ -2301,6 +2301,667 @@ function PortalTab() {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Shareholder onboarding (DFC-ORUS-007)
+// ---------------------------------------------------------------------------
+
+const STEP_LABELS: Record<string, string> = {
+  pre_souscription: "Pré-souscription",
+  documentation_legale: "Documentation légale",
+  coordonnees_versement: "Coordonnées de versement",
+  premier_versement: "Premier versement",
+  reporting: "Reporting",
+  support: "Support",
+  rappels_conversion: "Rappels de conversion",
+  lock_up: "Lock-up",
+  calcul_versement: "Calcul et versement",
+  reception_activation: "Réception et activation",
+  reporting_trimestriel: "Reporting trimestriel",
+};
+const DCA_STEP_KEYS = [
+  "pre_souscription",
+  "documentation_legale",
+  "coordonnees_versement",
+  "premier_versement",
+  "reporting",
+  "support",
+  "rappels_conversion",
+  "lock_up",
+];
+const HORS_DCA_STEP_KEYS = [
+  "pre_souscription",
+  "documentation_legale",
+  "calcul_versement",
+  "reception_activation",
+  "reporting_trimestriel",
+  "support",
+  "lock_up",
+];
+const ONBOARDING_STEP_STATUSES = ["A_FAIRE", "EN_COURS", "FAIT", "EN_ATTENTE_CEO", "BLOQUE"];
+const QUALIFICATION_VALUES = ["QUALIFIE", "NON_QUALIFIE", "NON_RENSEIGNE"];
+const ONBOARDING_VARIANT: Record<string, "default" | "secondary" | "destructive" | "outline"> = {
+  FAIT: "default",
+  ACTIF: "default",
+  QUALIFIE: "default",
+  EN_COURS: "secondary",
+  EN_ATTENTE_CEO: "destructive",
+  EN_ATTENTE: "destructive",
+  BLOQUE: "destructive",
+  NON_QUALIFIE: "destructive",
+  A_FAIRE: "outline",
+  NON_RENSEIGNE: "outline",
+  ANNULE: "outline",
+};
+const REQUEST_LABELS: Record<string, string> = {
+  FEU_VERT: "Feu vert",
+  CONTRE_SIGNATURE: "Contre-signature",
+  RAPPROCHEMENT: "Rapprochement du versement",
+  ACTIVATION: "Activation",
+  HOUSE_OF_COMPANIES: "House of Companies",
+  ETAPE: "Étape",
+};
+const INVITATION_LABELS: Record<string, string> = {
+  sent: "Invitation au portail envoyée par email.",
+  already_has_access: "Compte déjà confirmé : l'investisseur se connecte avec ses identifiants.",
+  not_configured:
+    "Invitation non envoyée : ORUS_SUPABASE_SERVICE_ROLE_KEY n'est pas configurée sur le serveur.",
+  error: "L'envoi de l'invitation a échoué : voir le journal du dossier.",
+};
+
+const stepLabel = (step: unknown) => (typeof step === "string" ? (STEP_LABELS[step] ?? step) : "—");
+const dateTime = (value: unknown) =>
+  typeof value === "string" ? new Date(value).toLocaleString("fr-FR") : "—";
+
+function OnboardingBadge({ value }: { value: unknown }) {
+  if (!value) return <span className="text-muted-foreground">—</span>;
+  const label = text(value);
+  return <Badge variant={ONBOARDING_VARIANT[label] ?? "outline"}>{label}</Badge>;
+}
+
+function NextAction({ action }: { action: Row | null | undefined }) {
+  if (!action) return <span className="text-muted-foreground">—</span>;
+  const what =
+    action.type === "ETAPE" ? stepLabel(action.step) : (REQUEST_LABELS[action.type] ?? action.type);
+  return (
+    <span>
+      <Badge variant={action.actor === "CEO" ? "destructive" : "outline"} className="mr-2">
+        {action.actor}
+      </Badge>
+      {what}
+    </span>
+  );
+}
+
+/** Sends a file (PDF) to an onboarding action as contentBase64. */
+function OnboardingUploadButton({
+  label,
+  title,
+  action,
+  fixed,
+  withTitle = true,
+}: {
+  label: string;
+  title: string;
+  action: string;
+  fixed: DcaArgs;
+  withTitle?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [docTitle, setDocTitle] = useState("");
+  const [note, setNote] = useState("");
+  const mutation = useDcaMutation<Row>();
+  const { toast } = useToast();
+
+  const submit = async () => {
+    if (!file) return;
+    const args: DcaArgs = {
+      ...fixed,
+      fileName: file.name,
+      mimeType: file.type || "application/pdf",
+      contentBase64: await readAsDataUrl(file),
+    };
+    if (docTitle.trim()) args.title = docTitle.trim();
+    if (note.trim()) args.note = note.trim();
+    mutation.mutate(
+      { name: action, args },
+      {
+        onSuccess: () => {
+          setOpen(false);
+          toast({ title: "Document enregistré" });
+        },
+        onError: (e) =>
+          toast({ title: "Refusé", description: (e as Error).message, variant: "destructive" }),
+      },
+    );
+  };
+
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() => {
+          setFile(null);
+          setDocTitle("");
+          setNote("");
+          setOpen(true);
+        }}
+      >
+        {label}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{title}</DialogTitle>
+            <DialogDescription>PDF ou image, 5 Mo maximum.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3">
+            <div className="grid gap-1.5">
+              <Label>Fichier *</Label>
+              <Input
+                type="file"
+                accept="application/pdf,image/*"
+                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              />
+            </div>
+            {withTitle && (
+              <div className="grid gap-1.5">
+                <Label>Titre</Label>
+                <Input value={docTitle} onChange={(e) => setDocTitle(e.target.value)} />
+              </div>
+            )}
+            <div className="grid gap-1.5">
+              <Label>Note</Label>
+              <Input value={note} onChange={(e) => setNote(e.target.value)} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              Annuler
+            </Button>
+            <Button disabled={mutation.isPending || !file} onClick={() => void submit()}>
+              {mutation.isPending ? "…" : "Envoyer"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function ActivateButton({ fileId }: { fileId: string }) {
+  const mutation = useDcaMutation<Row>();
+  const { toast } = useToast();
+  const activate = () => {
+    if (
+      !window.confirm(
+        "Activer l'investisseur ? Il est inscrit comme actionnaire, ses parts sont émises à la prochaine clôture mensuelle et son accès au portail est ouvert.",
+      )
+    )
+      return;
+    mutation.mutate(
+      { name: "activate_onboarding", args: { fileId } },
+      {
+        onSuccess: (result) =>
+          toast({
+            title: "Investisseur activé",
+            description: INVITATION_LABELS[text(result?.invitation)] ?? undefined,
+            variant:
+              result?.invitation === "sent" || result?.invitation === "already_has_access"
+                ? undefined
+                : "destructive",
+          }),
+        onError: (e) =>
+          toast({ title: "Refusé", description: (e as Error).message, variant: "destructive" }),
+      },
+    );
+  };
+  return (
+    <Button size="sm" disabled={mutation.isPending} onClick={activate}>
+      Activer
+    </Button>
+  );
+}
+
+async function openOnboardingDocument(documentId: string) {
+  const doc = await dcaAction<Row>("get_onboarding_document", { documentId });
+  const bytes = Uint8Array.from(atob(doc.contentBase64 as string), (c) => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: doc.mimeType as string }));
+  window.open(url, "_blank");
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function OnboardingFileDetail({ fileId, onClose }: { fileId: string; onClose: () => void }) {
+  const detail = useDcaQuery<Row>("get_onboarding_file", { fileId });
+  const { toast } = useToast();
+  const d = detail.data ?? {};
+  const file: Row = d.file ?? {};
+  const steps = (d.steps ?? []) as Row[];
+  const requests = (d.requests ?? []) as Row[];
+  const documents = (d.documents ?? []) as Row[];
+  const events = (d.events ?? []) as Row[];
+  const payments = (d.payments ?? []) as Row[];
+  const unmatched = (d.unmatchedPayments ?? []) as Row[];
+  const open = file.status === "EN_COURS";
+  const stepKeys = file.regime === "DCA" ? DCA_STEP_KEYS : HORS_DCA_STEP_KEYS;
+  const ordered = requests.filter((r) => r.type === "CONTRE_SIGNATURE" && r.status === "EN_COURS");
+  const fixed = { fileId };
+
+  const download = (id: string) =>
+    openOnboardingDocument(id).catch((e: Error) =>
+      toast({ title: "Téléchargement impossible", description: e.message, variant: "destructive" }),
+    );
+
+  const reconcileButton = (p: Row) =>
+    open && (p.status === "cashed" || p.status === "unmatched") ? (
+      <ActionButton
+        label="Rapprocher"
+        title="Rapprocher ce versement"
+        description={`${num(p.amount)} ${text(p.currency)} du ${day(p.valueDate)} : le versement est rattaché à l'investisseur et l'activation devient possible.`}
+        action="reconcile_onboarding_payment"
+        fields={[{ name: "note", label: "Note" }]}
+        fixed={{ ...fixed, paymentId: p.id }}
+      />
+    ) : null;
+
+  const paymentRows = (rows: Row[], empty: string) => (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Date de valeur</TableHead>
+          <TableHead>Montant</TableHead>
+          <TableHead>Référence</TableHead>
+          <TableHead>Statut</TableHead>
+          <TableHead />
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.length === 0 && <Empty cols={5} text={empty} />}
+        {rows.map((p) => (
+          <TableRow key={p.id}>
+            <TableCell>{day(p.valueDate)}</TableCell>
+            <TableCell>
+              {num(p.amount ?? p.expectedAmount)} {p.currency}
+            </TableCell>
+            <TableCell className="font-mono text-xs">{p.bankReference ?? ""}</TableCell>
+            <TableCell>
+              <StatusBadge value={p.status} />
+            </TableCell>
+            <TableCell className="text-right">{reconcileButton(p)}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+
+  return (
+    <Loading loading={detail.isLoading} error={detail.error}>
+      <div className="space-y-4">
+        <Section
+          title={`${text(file.name) || text(file.email)} · ${file.regime === "DCA" ? "DCA" : "Hors DCA"}`}
+          description={`${text(file.email)} · ouvert le ${day(file.createdAt)} (${text(file.ageDays)} j)${
+            file.activatedAt
+              ? ` · activé le ${day(file.activatedAt)} par ${text(file.activatedBy)}`
+              : ""
+          }`}
+          actions={
+            <>
+              {file.qualification === "NON_QUALIFIE" && (
+                <ActionButton
+                  label="Feu vert"
+                  title="Lever le NON_QUALIFIE"
+                  action="approve_onboarding_qualification"
+                  fields={[{ name: "note", label: "Motif" }]}
+                  fixed={fixed}
+                />
+              )}
+              {open && <ActivateButton fileId={fileId} />}
+              {file.houseOfCompanies === "A_FAIRE" && (
+                <ActionButton
+                  label="House of Companies fait"
+                  title="Formalités House of Companies effectuées"
+                  action="mark_house_of_companies_done"
+                  fields={[{ name: "note", label: "Référence ou note" }]}
+                  fixed={fixed}
+                />
+              )}
+              <Button size="sm" variant="ghost" onClick={onClose}>
+                Fermer
+              </Button>
+            </>
+          }
+        >
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <Kpi label="Statut" value={<OnboardingBadge value={file.status} />} />
+            <Kpi label="Qualification" value={<OnboardingBadge value={file.qualification} />} />
+            <Kpi
+              label="Étapes faites"
+              value={`${text(file.stepsDone)} / ${text(file.stepsTotal)}`}
+            />
+            <Kpi label="Portail" value={file.portalAccess ? "Ouvert" : "Fermé"} />
+            <Kpi
+              label="House of Companies"
+              value={<OnboardingBadge value={file.houseOfCompanies} />}
+            />
+          </div>
+          <p className="mt-3 text-sm">
+            Prochaine action : <NextAction action={file.nextAction} />
+            {file.nextAction?.reason && (
+              <span className="text-muted-foreground"> · {file.nextAction.reason}</span>
+            )}
+          </p>
+        </Section>
+
+        <Section
+          title="Parcours"
+          description="Tenu par l'IRO via le MCP ; modifiable ici en cas de besoin."
+          actions={
+            open && (
+              <ActionButton
+                label="Mettre à jour une étape"
+                title="Mettre à jour une étape"
+                action="update_onboarding_step"
+                fields={[
+                  {
+                    name: "step",
+                    label: "Étape",
+                    type: "select",
+                    options: stepKeys,
+                    required: true,
+                  },
+                  {
+                    name: "status",
+                    label: "Statut",
+                    type: "select",
+                    options: ONBOARDING_STEP_STATUSES,
+                    required: true,
+                  },
+                  {
+                    name: "ceoAction",
+                    label: "Action CEO attendue (si EN_ATTENTE_CEO)",
+                    type: "select",
+                    options: ["FEU_VERT", "CONTRE_SIGNATURE", "RAPPROCHEMENT", "ACTIVATION"],
+                  },
+                  { name: "note", label: "Note" },
+                ]}
+                fixed={fixed}
+              />
+            )
+          }
+        >
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>#</TableHead>
+                <TableHead>Étape</TableHead>
+                <TableHead>Statut</TableHead>
+                <TableHead>Acteur</TableHead>
+                <TableHead>Mis à jour</TableHead>
+                <TableHead>Note</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {steps.map((s) => (
+                <TableRow
+                  key={s.step}
+                  className={s.step === file.currentStep ? "bg-muted/50" : undefined}
+                >
+                  <TableCell>{s.position}</TableCell>
+                  <TableCell className="font-medium">{stepLabel(s.step)}</TableCell>
+                  <TableCell>
+                    <OnboardingBadge value={s.status} />
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{s.actor ?? ""}</TableCell>
+                  <TableCell>{s.updatedAt ? dateTime(s.updatedAt) : "—"}</TableCell>
+                  <TableCell>{s.note ?? ""}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Section>
+
+        <Section title="Demandes au CEO">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Type</TableHead>
+                <TableHead>Étape</TableHead>
+                <TableHead>Motif</TableHead>
+                <TableHead>Statut</TableHead>
+                <TableHead>Créée</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {requests.length === 0 && <Empty cols={6} text="Aucune demande" />}
+              {requests.map((r) => (
+                <TableRow key={r.id}>
+                  <TableCell>{REQUEST_LABELS[r.type] ?? r.type}</TableCell>
+                  <TableCell>{r.step ? stepLabel(r.step) : "—"}</TableCell>
+                  <TableCell>{r.reason ?? ""}</TableCell>
+                  <TableCell>
+                    <OnboardingBadge value={r.status} />
+                  </TableCell>
+                  <TableCell>{dateTime(r.createdAt)}</TableCell>
+                  <TableCell className="text-right">
+                    {r.type === "CONTRE_SIGNATURE" && r.status === "EN_COURS" && (
+                      <OnboardingUploadButton
+                        label="Déposer le PDF signé"
+                        title="PDF contre-signé dans Hangar"
+                        action="complete_countersignature"
+                        fixed={{ requestId: r.id }}
+                      />
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          {ordered.length > 0 && (
+            <p className="text-muted-foreground mt-2 text-xs">
+              Contre-signature ordonnée : un agent (IRO ou MCP Hangar) la réalise et renvoie le PDF
+              signé, ou déposez-le vous-même.
+            </p>
+          )}
+        </Section>
+
+        <Section
+          title="Documents"
+          actions={
+            <OnboardingUploadButton
+              label="Ajouter un document"
+              title="Document du dossier"
+              action="add_onboarding_document"
+              fixed={fixed}
+            />
+          }
+        >
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Titre</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead>Étape</TableHead>
+                <TableHead>Déposé</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {documents.length === 0 && <Empty cols={5} text="Aucun document" />}
+              {documents.map((doc) => (
+                <TableRow key={doc.id}>
+                  <TableCell className="font-medium">{doc.title}</TableCell>
+                  <TableCell>
+                    {doc.kind === "countersigned"
+                      ? "Contre-signé"
+                      : doc.kind === "to_countersign"
+                        ? "À contre-signer"
+                        : "Document"}
+                  </TableCell>
+                  <TableCell>{doc.step ? stepLabel(doc.step) : "—"}</TableCell>
+                  <TableCell>
+                    {dateTime(doc.createdAt)}
+                    <span className="text-muted-foreground font-mono text-xs">
+                      {" "}
+                      {doc.uploadedBy ?? ""}
+                    </span>
+                  </TableCell>
+                  <TableCell className="space-x-2 text-right">
+                    <Button size="sm" variant="ghost" onClick={() => void download(doc.id)}>
+                      Ouvrir
+                    </Button>
+                    {open && doc.kind !== "countersigned" && (
+                      <ActionButton
+                        label="Contre-signer"
+                        title="Ordonner la contre-signature"
+                        description={`« ${text(doc.title)} » : la demande attend qu'un agent la signe dans Hangar et renvoie le PDF signé.`}
+                        action="request_countersignature"
+                        fields={[{ name: "note", label: "Note" }]}
+                        fixed={{ ...fixed, documentId: doc.id, step: doc.step ?? undefined }}
+                        variant="default"
+                      />
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Section>
+
+        <Section title="Versements de l'investisseur">
+          {paymentRows(payments, "Aucun versement rattaché")}
+        </Section>
+
+        {open && (
+          <Section
+            title="Versements reçus non rapprochés"
+            description="À rattacher à ce dossier si le libellé correspond à l'investisseur."
+          >
+            {paymentRows(unmatched, "Aucun versement en attente de rapprochement")}
+          </Section>
+        )}
+
+        <Section title="Journal">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead>Événement</TableHead>
+                <TableHead>Étape</TableHead>
+                <TableHead>Acteur</TableHead>
+                <TableHead>Note</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {events.length === 0 && <Empty cols={5} />}
+              {events.map((e) => (
+                <TableRow key={e.id}>
+                  <TableCell className="whitespace-nowrap">{dateTime(e.createdAt)}</TableCell>
+                  <TableCell className="font-mono text-xs">{e.type}</TableCell>
+                  <TableCell>{e.step ? stepLabel(e.step) : "—"}</TableCell>
+                  <TableCell className="font-mono text-xs">{e.actor}</TableCell>
+                  <TableCell>{e.note ?? ""}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Section>
+      </div>
+    </Loading>
+  );
+}
+
+export function ShareholderOnboardingView() {
+  const files = useDcaQuery<Row[]>("list_onboarding_files");
+  const [selected, setSelected] = useState<string | null>(null);
+
+  if (selected) return <OnboardingFileDetail fileId={selected} onClose={() => setSelected(null)} />;
+
+  return (
+    <Section
+      title="Onboarding des actionnaires"
+      description="L'IRO tient l'avancement ; le CEO contre-signe et active."
+      actions={
+        <ActionButton
+          label="Nouveau dossier"
+          title="Nouveau dossier d'onboarding"
+          description="Choisissez un actionnaire existant, ou saisissez l'email d'un nouvel investisseur : son compte Orus est créé sans accès au portail jusqu'à l'activation."
+          action="create_onboarding_file"
+          fields={[
+            { name: "userId", label: "Actionnaire existant", type: "shareholder" },
+            { name: "email", label: "ou email du nouvel investisseur" },
+            { name: "fullName", label: "Nom du nouvel investisseur" },
+            {
+              name: "regime",
+              label: "Régime",
+              type: "select",
+              options: ["DCA", "HORS_DCA"],
+              required: true,
+            },
+            {
+              name: "qualification",
+              label: "Qualification",
+              type: "select",
+              options: QUALIFICATION_VALUES,
+            },
+            { name: "note", label: "Note" },
+          ]}
+          initial={{ regime: "DCA", qualification: "NON_RENSEIGNE" }}
+          variant="default"
+        />
+      }
+    >
+      <Loading loading={files.isLoading} error={files.error}>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Investisseur</TableHead>
+              <TableHead>Régime</TableHead>
+              <TableHead>Statut</TableHead>
+              <TableHead>Étape courante</TableHead>
+              <TableHead>Avancement</TableHead>
+              <TableHead>Prochaine action</TableHead>
+              <TableHead>Âge</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {(files.data ?? []).length === 0 && <Empty cols={7} text="Aucun dossier" />}
+            {(files.data ?? []).map((f) => (
+              <TableRow key={f.id} className="cursor-pointer" onClick={() => setSelected(f.id)}>
+                <TableCell>
+                  <div className="font-medium">{f.name ?? f.email}</div>
+                  <div className="text-muted-foreground text-xs">{f.email}</div>
+                </TableCell>
+                <TableCell>{f.regime === "DCA" ? "DCA" : "Hors DCA"}</TableCell>
+                <TableCell>
+                  <OnboardingBadge value={f.status} />
+                </TableCell>
+                <TableCell>
+                  {f.currentStep ? (
+                    <span>
+                      {stepLabel(f.currentStep)} <OnboardingBadge value={f.currentStepStatus} />
+                    </span>
+                  ) : (
+                    "—"
+                  )}
+                </TableCell>
+                <TableCell>
+                  {text(f.stepsDone)} / {text(f.stepsTotal)}
+                </TableCell>
+                <TableCell>
+                  <NextAction action={f.nextAction} />
+                </TableCell>
+                <TableCell>{text(f.ageDays)} j</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Loading>
+    </Section>
+  );
+}
+
 export function ShareholderDcaView() {
   return (
     <Tabs defaultValue="overview" className="space-y-4">

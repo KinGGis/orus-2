@@ -4,7 +4,7 @@ use crate::auth::{
     decode_secret_key, derive_keys, AuthConfig, CookieSecurePolicy, OrusAuthConfig,
 };
 
-const DEFAULT_ORUS_SUPABASE_URL: &str = "https://bujfwfqmfsgaibnmuvml.supabase.co";
+pub(crate) const DEFAULT_ORUS_SUPABASE_URL: &str = "https://bujfwfqmfsgaibnmuvml.supabase.co";
 const DEFAULT_ORUS_SUPABASE_ANON_KEY: &str =
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ1amZ3ZnFtZnNnYWlibm11dm1sIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NDUyNzUyMzYsImV4cCI6MjA2MDg1MTIzNn0.5dzs-01w-2tm21tfDmJIHzHFAnjBEKCapZfLSBLUiUo";
 
