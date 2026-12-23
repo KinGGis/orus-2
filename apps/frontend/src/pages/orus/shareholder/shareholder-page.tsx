@@ -20,6 +20,7 @@ import {
   ShareholderDocumentsView,
   ShareholderProfileView,
   ShareholderDcaView,
+  ShareholderOnboardingView,
   FundRegisterView,
 } from "./views";
 import { ShareholderAdminPanel } from "./components/shareholder-admin-panel";
@@ -52,7 +53,7 @@ function NoParticipationState() {
       <EmptyPlaceholder
         icon={<Icons.Wallet className="text-muted-foreground h-10 w-10" />}
         title="Aucune participation"
-        description="Vous n'avez pas encore de participation enregistrée. Contactez l'administrateur pour plus d'informations."
+        description="Vous n'avez pas encore de participation enregistrÃ©e. Contactez l'administrateur pour plus d'informations."
       />
     </div>
   );
@@ -78,6 +79,18 @@ const registerView: SwipablePageView = {
   content: (
     <Suspense fallback={<DashboardLoader />}>
       <FundRegisterView />
+    </Suspense>
+  ),
+};
+
+// Shareholder onboarding files (DFC-ORUS-007); CEO acts are refused by the server below admin
+const onboardingView: SwipablePageView = {
+  value: "onboarding",
+  label: "Onboarding",
+  icon: Icons.User,
+  content: (
+    <Suspense fallback={<DashboardLoader />}>
+      <ShareholderOnboardingView />
     </Suspense>
   ),
 };
@@ -140,7 +153,7 @@ function ShareholderUserPage() {
             },
           ]
         : []),
-      ...(showDca ? [registerView, dcaView] : []),
+      ...(showDca ? [registerView, dcaView, onboardingView] : []),
     ],
     [participation, showDca, isSubscriber],
   );
@@ -206,7 +219,7 @@ function ShareholderAdminPage() {
           </Suspense>
         ),
       },
-      ...(showDca ? [registerView, dcaView] : []),
+      ...(showDca ? [registerView, dcaView, onboardingView] : []),
       {
         value: "admin",
         label: "Administration",

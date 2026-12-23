@@ -49,6 +49,9 @@ receivables, all given in GBP by dca_get_fund_assets (optional date for a past m
 Tools prefixed with ibkr_ are relayed to Interactive Brokers. \
 Tools prefixed with dca_ run the DCA capital contribution programme and the fund closings: start with dca_get_overview, \
 then dca_find_shareholders for userIds; closings value the whole fund and go compute -> validate -> publish (publication is irreversible). \
+Shareholder onboarding: after each step call dca_update_onboarding_step; stop on a CEO act with status EN_ATTENTE_CEO and a ceoAction; \
+counter-signatures ordered by the CEO are listed by dca_list_onboarding_requests and returned signed with dca_complete_countersignature. \
+The CEO acts (green light, counter-signature order, activation, House of Companies) are refused to every API key. \
 Write tools (activities, accounts, assets, manual quotes, syncs, imports, IBKR orders, DCA changes) need a WRITE key.";
 
 /// Public MCP endpoint: authenticated by its own API keys, not by the session JWT.
@@ -585,7 +588,9 @@ async fn list_tools(state: &Arc<AppState>, key: &McpApiKey) -> Vec<Value> {
     tools.extend(
         super::dca::actions()
             .into_iter()
-            .filter(|action| can_write || !action.write)
+            .filter(|action| {
+                (can_write || !action.write) && !super::dca::is_ceo_action(action.name)
+            })
             .map(|action| {
                 tool(
                     &format!("{}{}", super::dca::MCP_PREFIX, action.name),
@@ -647,6 +652,13 @@ async fn call_tool(
     let started = Instant::now();
     let outcome = if is_write_tool(name) && key.scope != SCOPE_WRITE {
         Some(Err(format!("The API key '{}' is read-only: {name} needs a WRITE key", key.name)))
+    } else if name
+        .strip_prefix(super::dca::MCP_PREFIX)
+        .is_some_and(super::dca::is_ceo_action)
+    {
+        Some(Err(format!(
+            "{name} is an act of the CEO: no API key may run it, the CEO does it in Orus"
+        )))
     } else if let Some(action) = name
         .strip_prefix(super::dca::MCP_PREFIX)
         .and_then(super::dca::find_action)

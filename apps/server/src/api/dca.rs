@@ -15,7 +15,7 @@ use axum::{
     Extension, Json, Router,
 };
 use serde_json::{json, Map, Value};
-use wealthfolio_storage_postgres::dca::DcaRepository;
+use wealthfolio_storage_postgres::dca::{onboarding, DcaRepository};
 
 use crate::{
     auth::SessionUser,
@@ -694,7 +694,225 @@ pub fn actions() -> Vec<DcaAction> {
                 &[],
             ),
         },
+        // ---- Shareholder onboarding (DFC-ORUS-007) ----------------------------
+        DcaAction {
+            name: "list_onboarding_files",
+            description: "Onboarding pipeline: one file per investor with its regime, current step, the next action \
+                expected and from whom (IRO, CEO or an agent), and its age.",
+            write: false,
+            schema: object(
+                json!({ "status": choice(&["EN_COURS", "ACTIF"]), "regime": choice(&onboarding::REGIMES) }),
+                &[],
+            ),
+        },
+        DcaAction {
+            name: "get_onboarding_file",
+            description: "An onboarding file: steps with status, actor and time, requests to the CEO, documents, \
+                journal, the investor's payments and the unmatched payments that could be theirs.",
+            write: false,
+            schema: object(file_ref(), &[]),
+        },
+        DcaAction {
+            name: "get_onboarding_document",
+            description: "A document of an onboarding file with its content in base64 (e.g. to counter-sign it in \
+                Hangar).",
+            write: false,
+            schema: object(json!({ "documentId": string("Document id") }), &["documentId"]),
+        },
+        DcaAction {
+            name: "list_onboarding_requests",
+            description: "Requests to the CEO across onboarding files. By default the counter-signatures the CEO \
+                ordered (EN_COURS): an agent signs the document in Hangar, then calls complete_countersignature.",
+            write: false,
+            schema: object(
+                json!({
+                    "status": choice(&onboarding::REQUEST_STATUSES),
+                    "type": choice(&onboarding::CEO_REQUEST_TYPES)
+                }),
+                &[],
+            ),
+        },
+        DcaAction {
+            name: "create_onboarding_file",
+            description: "Opens the onboarding file of an investor, with every step of their journey to do. Give the \
+                userId of an existing Orus user, or an email (and name) to create their Orus account: it has no \
+                portal access until the CEO activates the file.",
+            write: true,
+            schema: object(
+                json!({
+                    "userId": string("Existing Orus user id"),
+                    "email": string("Investor email, when they have no Orus account yet"),
+                    "fullName": string("Investor name, for a new account"),
+                    "regime": choice(&onboarding::REGIMES),
+                    "qualification": choice(&onboarding::QUALIFICATIONS),
+                    "note": string("Note")
+                }),
+                &["regime"],
+            ),
+        },
+        DcaAction {
+            name: "update_onboarding_step",
+            description: "Records the progress of a step after doing it. FAIT moves the current step to the next one \
+                not done. EN_ATTENTE_CEO stops on a point reserved to the CEO: give ceoAction and the reason in note. \
+                Steps DCA: pre_souscription, documentation_legale, coordonnees_versement, premier_versement, \
+                reporting, support, rappels_conversion, lock_up. Steps HORS_DCA: pre_souscription, \
+                documentation_legale, calcul_versement, reception_activation, reporting_trimestriel, support, lock_up.",
+            write: true,
+            schema: object(
+                merge(
+                    file_ref(),
+                    json!({
+                        "step": string("Step key"),
+                        "status": choice(&onboarding::STEP_STATUSES),
+                        "note": string("Short note"),
+                        "ceoAction": choice(&onboarding::CEO_REQUEST_TYPES),
+                        "documentId": string("Document the CEO acts on (e.g. to counter-sign)")
+                    }),
+                ),
+                &["step", "status"],
+            ),
+        },
+        DcaAction {
+            name: "log_onboarding_event",
+            description: "Journals a fact of an onboarding file: an email sent, a contact, a reminder. The journal \
+                is append-only.",
+            write: true,
+            schema: object(
+                merge(
+                    file_ref(),
+                    json!({
+                        "eventType": string("e.g. email_envoye, relance, contact (default note)"),
+                        "step": string("Step key"),
+                        "note": string("What happened"),
+                        "documentId": string("Linked document"),
+                        "metadata": json!({ "type": "object", "description": "Free details" })
+                    }),
+                ),
+                &["note"],
+            ),
+        },
+        DcaAction {
+            name: "set_onboarding_qualification",
+            description: "Records the investor qualification. NON_QUALIFIE asks the CEO for a green light; only the \
+                CEO lifts it.",
+            write: true,
+            schema: object(
+                merge(
+                    file_ref(),
+                    json!({ "qualification": choice(&onboarding::QUALIFICATIONS), "note": string("Reason") }),
+                ),
+                &["qualification"],
+            ),
+        },
+        DcaAction {
+            name: "add_onboarding_document",
+            description: "Attaches a document to an onboarding file (PDF in base64, 5 MB max). kind to_countersign \
+                marks a document the CEO will counter-sign.",
+            write: true,
+            schema: object(
+                merge(
+                    file_ref(),
+                    json!({
+                        "fileName": string("File name"),
+                        "contentBase64": string("Content in base64 (a data: URL is accepted)"),
+                        "mimeType": string("Default application/pdf"),
+                        "kind": choice(&["document", "to_countersign"]),
+                        "step": string("Step key"),
+                        "title": string("Title (default: file name)"),
+                        "note": string("Note")
+                    }),
+                ),
+                &["fileName", "contentBase64"],
+            ),
+        },
+        DcaAction {
+            name: "reconcile_onboarding_payment",
+            description: "Attaches a received payment to the investor of the file: closes the payment step and asks \
+                the CEO to activate the file. Only when the bank reference matches without ambiguity; otherwise put \
+                the step EN_ATTENTE_CEO with ceoAction RAPPROCHEMENT.",
+            write: true,
+            schema: object(
+                merge(
+                    file_ref(),
+                    json!({ "paymentId": string("Payment id (dca_list_payments)"), "note": string("Note") }),
+                ),
+                &["paymentId"],
+            ),
+        },
+        DcaAction {
+            name: "complete_countersignature",
+            description: "Returns the PDF counter-signed in Hangar for a counter-signature the CEO ordered \
+                (list_onboarding_requests): stores it and closes the step.",
+            write: true,
+            schema: object(
+                json!({
+                    "requestId": string("Request id"),
+                    "fileName": string("File name"),
+                    "contentBase64": string("Signed PDF in base64"),
+                    "title": string("Title"),
+                    "note": string("Note")
+                }),
+                &["requestId", "fileName", "contentBase64"],
+            ),
+        },
+        DcaAction {
+            name: "approve_onboarding_qualification",
+            description: "CEO only: green light lifting a NON_QUALIFIE qualification.",
+            write: true,
+            schema: object(merge(file_ref(), json!({ "note": string("Note") })), &[]),
+        },
+        DcaAction {
+            name: "request_countersignature",
+            description: "CEO only: orders the counter-signature of a document; an agent then signs it in Hangar \
+                and returns the PDF.",
+            write: true,
+            schema: object(
+                merge(
+                    file_ref(),
+                    json!({
+                        "documentId": string("Document to counter-sign"),
+                        "step": string("Step (default documentation_legale)"),
+                        "note": string("Note")
+                    }),
+                ),
+                &["documentId"],
+            ),
+        },
+        DcaAction {
+            name: "activate_onboarding",
+            description: "CEO only: activates the investor after the reconciliation of their payment. They join the \
+                register (units issued at the next monthly closing), their portal access opens and the House of \
+                Companies formalities are recorded as to do.",
+            write: true,
+            schema: object(merge(file_ref(), json!({ "note": string("Note") })), &[]),
+        },
+        DcaAction {
+            name: "mark_house_of_companies_done",
+            description: "CEO only: records the House of Companies formalities of an active file as done.",
+            write: true,
+            schema: object(merge(file_ref(), json!({ "note": string("Note") })), &[]),
+        },
     ]
+}
+
+/// Acts of the CEO (DFC-ORUS-007 §5): refused to every MCP key and to the
+/// roles other than admin and superadmin.
+pub const CEO_ACTIONS: [&str; 4] = [
+    "approve_onboarding_qualification",
+    "request_countersignature",
+    "activate_onboarding",
+    "mark_house_of_companies_done",
+];
+
+pub fn is_ceo_action(name: &str) -> bool {
+    CEO_ACTIONS.contains(&name)
+}
+
+fn file_ref() -> Value {
+    json!({
+        "fileId": string("Onboarding file id"),
+        "userId": string("Investor id, instead of fileId")
+    })
 }
 
 pub fn find_action(name: &str) -> Option<DcaAction> {
@@ -760,13 +978,39 @@ fn dispatch(
         "respond_support_request" => repo.respond_support_request(args, actor),
         "list_investor_preferences" => repo.list_investor_preferences(args),
         "list_portal_audit" => repo.list_portal_audit(args),
+        "list_onboarding_files" => repo.list_onboarding_files(args),
+        "get_onboarding_file" => repo.get_onboarding_file(args),
+        "get_onboarding_document" => repo.get_onboarding_document(args),
+        "list_onboarding_requests" => repo.list_onboarding_requests(args),
+        "create_onboarding_file" => repo.create_onboarding_file(args, actor),
+        "update_onboarding_step" => repo.update_onboarding_step(args, actor),
+        "log_onboarding_event" => repo.log_onboarding_event(args, actor),
+        "set_onboarding_qualification" => repo.set_onboarding_qualification(args, actor),
+        "add_onboarding_document" => repo.add_onboarding_document(args, actor),
+        "reconcile_onboarding_payment" => repo.reconcile_onboarding_payment(args, actor),
+        "complete_countersignature" => repo.complete_countersignature(args, actor),
+        "approve_onboarding_qualification" => repo.approve_onboarding_qualification(args, actor),
+        "request_countersignature" => repo.request_countersignature(args, actor),
+        "activate_onboarding" => repo.activate_onboarding(args, actor),
+        "mark_house_of_companies_done" => repo.mark_house_of_companies_done(args, actor),
         other => Err(wealthfolio_core::Error::Unexpected(format!(
             "Unknown DCA action {other}"
         ))),
     }
 }
 
-/// Runs an action on a blocking thread (the repository uses synchronous diesel).
+/// Runs a repository call on a blocking thread (the repository uses synchronous diesel).
+async fn blocking<T: Send + 'static>(
+    repo: &Arc<DcaRepository>,
+    f: impl FnOnce(&DcaRepository) -> wealthfolio_core::Result<T> + Send + 'static,
+) -> ApiResult<T> {
+    let repo = repo.clone();
+    tokio::task::spawn_blocking(move || f(&repo))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(ApiError::from)
+}
+
 pub async fn run_action(
     state: &AppState,
     name: &str,
@@ -779,12 +1023,184 @@ pub async fn run_action(
     let repo = state.dca_repository.clone().ok_or_else(|| {
         ApiError::NotImplemented("The DCA module requires the PostgreSQL storage".to_string())
     })?;
-    let args = if args.is_null() { json!({}) } else { args };
-    let (name, actor) = (name.to_string(), actor.to_string());
-    tokio::task::spawn_blocking(move || dispatch(&repo, &name, &args, &actor))
+    let mut args = if args.is_null() { json!({}) } else { args };
+    if name == "create_onboarding_file" && args.get("userId").and_then(Value::as_str).is_none() {
+        let user_id = ensure_orus_user(&repo, &args).await?;
+        args["userId"] = json!(user_id);
+    }
+    let (owned_name, owned_actor) = (name.to_string(), actor.to_string());
+    let result = blocking(&repo, move |repo| {
+        dispatch(repo, &owned_name, &args, &owned_actor)
+    })
+    .await?;
+    if name == "activate_onboarding" {
+        return Ok(open_portal_access(&repo, result, actor).await);
+    }
+    Ok(result)
+}
+
+// ---- Orus accounts of the investors (Supabase Auth admin API) ---------------
+
+struct SupabaseAdmin {
+    client: reqwest::Client,
+    url: String,
+    key: String,
+}
+
+impl SupabaseAdmin {
+    /// Needs the service role key, which only the server holds.
+    fn from_env() -> Option<Self> {
+        let key = std::env::var("ORUS_SUPABASE_SERVICE_ROLE_KEY")
+            .ok()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())?;
+        let url = std::env::var("ORUS_SUPABASE_URL")
+            .unwrap_or_else(|_| crate::config::DEFAULT_ORUS_SUPABASE_URL.to_string())
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        Some(Self {
+            client: reqwest::Client::new(),
+            url,
+            key,
+        })
+    }
+
+    async fn call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        let mut request = self
+            .client
+            .request(method, format!("{}{path}", self.url))
+            .header("apikey", &self.key)
+            .bearer_auth(&self.key);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.map_err(|e| e.to_string())?;
+        let status = response.status();
+        let payload: Value = response.json().await.unwrap_or(Value::Null);
+        if status.is_success() {
+            Ok(payload)
+        } else {
+            let message = ["msg", "message", "error_description", "error"]
+                .iter()
+                .find_map(|k| payload[*k].as_str())
+                .unwrap_or("no details");
+            Err(format!("Supabase Auth answered {status}: {message}"))
+        }
+    }
+}
+
+/// The Orus user of the email given to create_onboarding_file, created without
+/// a password and unconfirmed when missing: they cannot sign in before the
+/// activation sends their invitation.
+async fn ensure_orus_user(repo: &Arc<DcaRepository>, args: &Value) -> ApiResult<String> {
+    let email = args
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|e| e.contains('@'))
+        .ok_or_else(|| {
+            ApiError::BadRequest("Give the userId or the email of the investor".to_string())
+        })?
+        .to_string();
+    let lookup = email.clone();
+    if let Some(user_id) = blocking(repo, move |repo| repo.find_user_by_email(&lookup)).await? {
+        return Ok(user_id);
+    }
+    let admin = SupabaseAdmin::from_env().ok_or_else(|| {
+        ApiError::NotImplemented(
+            "Creating an Orus account needs ORUS_SUPABASE_SERVICE_ROLE_KEY on the server"
+                .to_string(),
+        )
+    })?;
+    let full_name = args
+        .get("fullName")
+        .and_then(Value::as_str)
+        .unwrap_or(&email);
+    let user = admin
+        .call(
+            reqwest::Method::POST,
+            "/auth/v1/admin/users",
+            Some(json!({ "email": email, "email_confirm": false, "user_metadata": { "full_name": full_name } })),
+        )
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .map_err(ApiError::from)
+        .map_err(ApiError::BadRequest)?;
+    user["id"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| ApiError::Internal("Supabase Auth returned no user id".to_string()))
+}
+
+/// After the activation, invites the investor (unless they already confirmed
+/// their account) and journals the outcome on the file.
+async fn open_portal_access(repo: &Arc<DcaRepository>, mut file: Value, actor: &str) -> Value {
+    let user_id = file["file"]["userId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let email = file["file"]["email"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let (invitation, note) = match SupabaseAdmin::from_env() {
+        None => (
+            "not_configured",
+            "Invitation non envoyée : ORUS_SUPABASE_SERVICE_ROLE_KEY absente du serveur"
+                .to_string(),
+        ),
+        Some(admin) => {
+            let user = admin
+                .call(
+                    reqwest::Method::GET,
+                    &format!("/auth/v1/admin/users/{user_id}"),
+                    None,
+                )
+                .await;
+            match user {
+                Ok(user) if !user["email_confirmed_at"].is_null() => (
+                    "already_has_access",
+                    "Compte déjà confirmé : l'investisseur se connecte avec ses identifiants"
+                        .to_string(),
+                ),
+                Err(e) => ("error", e),
+                Ok(_) => {
+                    let app_url = std::env::var("ORUS_APP_URL")
+                        .unwrap_or_else(|_| "https://orus.dualforcecapital.com".to_string());
+                    let path = format!(
+                        "/auth/v1/invite?redirect_to={}/reset-password",
+                        app_url.trim_end_matches('/')
+                    );
+                    match admin
+                        .call(
+                            reqwest::Method::POST,
+                            &path,
+                            Some(json!({ "email": email })),
+                        )
+                        .await
+                    {
+                        Ok(_) => ("sent", format!("Invitation au portail envoyée à {email}")),
+                        Err(e) => ("error", e),
+                    }
+                }
+            }
+        }
+    };
+    let event = json!({
+        "fileId": file["file"]["id"], "eventType": "invitation_portail", "note": note,
+        "actor": actor, "metadata": { "invitation": invitation }
+    });
+    let actor = actor.to_string();
+    match blocking(repo, move |repo| repo.log_onboarding_event(&event, &actor)).await {
+        Ok(updated) => file = updated,
+        Err(e) => tracing::warn!("Onboarding: failed to journal the portal invitation: {e}"),
+    }
+    file["invitation"] = json!(invitation);
+    file
 }
 
 /// Documents are uploaded in base64 (up to 5 MB once decoded).
@@ -866,6 +1282,16 @@ async fn post_action(
 ) -> ApiResult<Json<Value>> {
     let write = find_action(&name).ok_or(ApiError::NotFound)?.write;
     let actor = authorize(&state, user.as_deref(), write).await?;
+    if is_ceo_action(&name)
+        && state.orus_auth.is_some()
+        && !user
+            .as_deref()
+            .is_some_and(|u| u.has_role(&["admin", "superadmin"]))
+    {
+        return Err(ApiError::Forbidden(format!(
+            "{name} is an act of the CEO: it needs the admin or superadmin role"
+        )));
+    }
     let args = if body.is_empty() {
         Value::Null
     } else {
@@ -900,6 +1326,12 @@ async fn for_investor<T: Send + 'static>(
         ApiError::NotImplemented("The DCA module requires the PostgreSQL storage".to_string())
     })?;
     let ip = client_ip(headers);
+    let gate = user_id.clone();
+    if blocking(&repo, move |repo| repo.onboarding_portal_closed(&gate)).await? {
+        return Err(ApiError::Forbidden(
+            "Your portal opens once your onboarding is activated".to_string(),
+        ));
+    }
     tokio::task::spawn_blocking(move || f(&repo, &user_id, ip.as_deref()))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -999,6 +1431,15 @@ mod tests {
                 "{name} is not dispatched"
             );
         }
+    }
+
+    #[test]
+    fn ceo_actions_are_registered_writes() {
+        for name in CEO_ACTIONS {
+            let action = find_action(name).unwrap_or_else(|| panic!("{name} is not an action"));
+            assert!(action.write, "{name}");
+        }
+        assert!(!is_ceo_action("reconcile_onboarding_payment"));
     }
 
     #[test]
