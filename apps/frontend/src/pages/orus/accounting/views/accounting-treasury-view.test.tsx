@@ -1,7 +1,23 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { AccountingTreasuryView } from "./accounting-treasury-view";
 
+const state = vi.hoisted(() => ({ currency: "EUR", missingRate: false }));
+vi.mock("@/lib/settings-provider", () => ({
+  useSettingsContext: () => ({ settings: { baseCurrency: state.currency }, isLoading: false, isError: false }),
+}));
+vi.mock("@/features/orus-integration/supabase-client", () => ({
+  orusReferenceRates: {
+    rpc: async (_name: string, args: { p_from: string; p_to: string; p_date: string }) => ({
+      data: state.missingRate ? [] : [{
+        rate: args.p_from === "GBP" && args.p_to === "EUR" ? 1.2 : 1,
+        rate_date: args.p_date,
+      }],
+      error: null,
+    }),
+  },
+}));
 vi.mock("@/features/orus-integration", () => ({
   useOrusRevolutAccounts: () => ({ data: [
     { revolut_account_id: "eur", name: "Main", state: "active", currency: "EUR", balance: 100 },
@@ -33,8 +49,12 @@ vi.mock("recharts", () => {
 });
 
 describe("treasury balances", () => {
+  const renderView = () => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <AccountingTreasuryView />
+  </QueryClientProvider>);
+
   it("shows all fiat currencies including zero, with crypto separated", () => {
-    render(<AccountingTreasuryView />);
+    renderView();
     expect(screen.getByText("Euro")).toBeInTheDocument();
     expect(screen.getByText("British Pound")).toBeInTheDocument();
     expect(screen.getByText("US Dollar")).toBeInTheDocument();
@@ -45,7 +65,7 @@ describe("treasury balances", () => {
   });
 
   it("charts only the selected account and retains negative balances", () => {
-    render(<AccountingTreasuryView />);
+    renderView();
     let charts = screen.getAllByTestId("chart-data");
     expect(charts[0]).toHaveTextContent('"inflows":100');
     expect(charts[1]).toHaveTextContent('"balance":100');
@@ -57,5 +77,37 @@ describe("treasury balances", () => {
     expect(charts[0]).toHaveTextContent('"outflows":5');
     expect(charts[0]).toHaveTextContent('"inflows":0');
     expect(charts[1]).toHaveTextContent('"balance":-5');
+  });
+
+  it("uses the application currency and warns when historic balances disagree", async () => {
+    state.currency = "EUR";
+    state.missingRate = false;
+    renderView();
+    const heading = await screen.findByText("Soldes synchronisés, valorisés au " + new Date().toISOString().slice(0, 10));
+    expect(heading.parentElement).toHaveTextContent("112");
+    expect(screen.getByText("Analyse consolidée (EUR)")).toBeInTheDocument();
+    expect(screen.getByText(/Historique consolidé indisponible/)).toBeInTheDocument();
+  });
+
+  it("recalculates the consolidated total when the app currency changes", async () => {
+    state.currency = "EUR";
+    state.missingRate = false;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(<QueryClientProvider client={client}><AccountingTreasuryView /></QueryClientProvider>);
+    const title = "Soldes synchronisés, valorisés au " + new Date().toISOString().slice(0, 10);
+    expect((await screen.findByText(title)).parentElement).toHaveTextContent("112");
+    state.currency = "USD";
+    view.rerender(<QueryClientProvider client={client}><AccountingTreasuryView /></QueryClientProvider>);
+    expect(await screen.findByText("Analyse consolidée (USD)")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(title).parentElement).toHaveTextContent("110"));
+    state.currency = "EUR";
+  });
+
+  it("does not display a partial consolidated total when a rate is missing", async () => {
+    state.currency = "EUR";
+    state.missingRate = true;
+    renderView();
+    expect(await screen.findByText(/Solde consolidé indisponible : un solde ou un cours de change manque/)).toBeInTheDocument();
+    state.missingRate = false;
   });
 });

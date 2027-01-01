@@ -33,7 +33,12 @@ import { Wallet, DollarSign, Euro, Coins, RefreshCw, CheckCircle, XCircle, Loade
 import { format } from "date-fns";
 import { fr } from "date-fns/locale";
 import { toast } from "sonner";
+import { useQuery } from "@tanstack/react-query";
 import { formatBalanceWarnings } from "@/features/orus-integration/revolut-sync";
+import { orusReferenceRates } from "@/features/orus-integration/supabase-client";
+import type { OrusRevolutAccount, OrusRevolutTransaction } from "@/features/orus-integration/types";
+import { useSettingsContext } from "@/lib/settings-provider";
+import { balancesMatchHistory, convertAmounts, fetchReferenceRates, historicalBalances, monthEnds } from "./treasury-consolidation";
 
 import { 
   useOrusRevolutAccounts, 
@@ -125,7 +130,7 @@ function CurrencyBalanceCard({ balance }: { balance: CurrencyBalance }) {
   );
 }
 
-function CurrencyDistributionChart({ balances, currency }: { balances: { name: string; balance: number }[]; currency: string }) {
+function CurrencyDistributionChart({ balances, currency, consolidated = false }: { balances: { name: string; balance: number }[]; currency: string; consolidated?: boolean }) {
   const data = balances.filter((b) => b.balance > 0).map((b, index) => ({
     name: b.name,
     value: b.balance,
@@ -136,8 +141,8 @@ function CurrencyDistributionChart({ balances, currency }: { balances: { name: s
   return (
     <Card className="bg-card/50 border-border/50">
       <CardHeader>
-        <CardTitle className="text-base">Répartition des comptes en {currency}</CardTitle>
-        <CardDescription>Soldes des comptes dans la devise sélectionnée</CardDescription>
+        <CardTitle className="text-base">{consolidated ? "Répartition par devise" : `Répartition des comptes en ${currency}`}</CardTitle>
+        <CardDescription>{consolidated ? `Soldes convertis en ${currency}` : "Soldes des comptes dans la devise sélectionnée"}</CardDescription>
       </CardHeader>
       <CardContent className="h-64">
         {hasNegative ? <p>Répartition indisponible : un compte a un solde négatif.</p> : data.length === 0 ? <p>Aucun solde positif dans cette devise.</p> :
@@ -171,12 +176,12 @@ function CurrencyDistributionChart({ balances, currency }: { balances: { name: s
   );
 }
 
-function CashFlowChart({ data, currency }: { data: CashFlowData[]; currency: string }) {
+function CashFlowChart({ data, currency, consolidated = false }: { data: CashFlowData[]; currency: string; consolidated?: boolean }) {
   return (
     <Card className="bg-card/50 border-border/50">
       <CardHeader>
         <CardTitle className="text-base">Flux de trésorerie</CardTitle>
-        <CardDescription>Entrées et sorties du compte sélectionné en {currency}</CardDescription>
+        <CardDescription>{consolidated ? `Flux bruts en ${currency}, transferts internes inclus` : `Entrées et sorties du compte sélectionné en ${currency}`}</CardDescription>
       </CardHeader>
       <CardContent className="h-64">
         {data.length === 0 ? <p>Aucune opération terminée pour ce compte.</p> :
@@ -210,12 +215,12 @@ function CashFlowChart({ data, currency }: { data: CashFlowData[]; currency: str
   );
 }
 
-function TreasuryTrendChart({ data, currency }: { data: TrendData[]; currency: string }) {
+function TreasuryTrendChart({ data, currency, consolidated = false }: { data: TrendData[]; currency: string; consolidated?: boolean }) {
   return (
     <Card className="bg-card/50 border-border/50">
       <CardHeader>
         <CardTitle className="text-base">Évolution de la trésorerie</CardTitle>
-        <CardDescription>Solde après la dernière opération mensuelle du compte sélectionné en {currency}</CardDescription>
+        <CardDescription>{consolidated ? `Soldes mensuels reconstitués en ${currency}` : `Solde après la dernière opération mensuelle du compte sélectionné en ${currency}`}</CardDescription>
       </CardHeader>
       <CardContent className="h-64">
         {data.length === 0 ? <p>Aucun solde historique fiable pour ce compte.</p> :
@@ -365,10 +370,139 @@ function RevolutSyncPanel() {
 // MAIN COMPONENT
 // =====================================================
 
+function ConsolidatedTreasury({ accounts, transactions, currency }: {
+  accounts: OrusRevolutAccount[];
+  transactions: OrusRevolutTransaction[];
+  currency: string;
+}) {
+  const today = new Date().toISOString().slice(0, 10);
+  const ends = useMemo(() => monthEnds(today), [today]);
+  const accountIds = useMemo(() => new Set(accounts.map((account) => account.revolut_account_id)), [accounts]);
+  const completed = useMemo(() => transactions.filter((tx) =>
+    accountIds.has(tx.revolut_account_id) && tx.state === "completed" && tx.completed_at
+      && tx.completed_at.slice(0, 10) >= `${ends[0].slice(0, 7)}-01`
+      && tx.completed_at.slice(0, 10) <= today,
+  ), [transactions, accountIds, ends, today]);
+  const reliableHistory = useMemo(() => balancesMatchHistory(accounts, transactions), [accounts, transactions]);
+  const requests = useMemo(() => {
+    const needed = accounts.filter((account) => Number(account.balance) !== 0)
+      .map((account) => ({ currency: account.currency, date: today }));
+    for (const tx of completed) {
+      if (Number(tx.amount) !== 0) needed.push({ currency: tx.currency, date: tx.completed_at!.slice(0, 10) });
+    }
+    if (reliableHistory) {
+      for (const date of ends) {
+        for (const balance of historicalBalances(accounts, transactions, date)) {
+          if (balance.amount !== 0) needed.push({ currency: balance.currency, date });
+        }
+      }
+    }
+    return needed;
+  }, [accounts, completed, ends, reliableHistory, today, transactions]);
+  const rates = useQuery({
+    queryKey: ["orus", "treasury-reference-rates", currency, requests],
+    queryFn: () => fetchReferenceRates(requests, currency, async (from, to, date) => {
+      const { data, error } = await orusReferenceRates.rpc("orus_reference_rate", {
+        p_from: from, p_to: to, p_date: date,
+      });
+      if (error) throw error;
+      return data[0] ?? null;
+    }),
+    enabled: accounts.length > 0,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const analysis = useMemo(() => {
+    if (!rates.data) return null;
+    const balances = accounts.map((account) => ({ currency: account.currency, amount: Number(account.balance) }));
+    const balancesValid = accounts.every((account) => account.balance !== null && Number.isFinite(Number(account.balance)));
+    let total = balancesValid ? convertAmounts(balances, today, currency, rates.data) : null;
+    const byCurrency = new Map<string, number>();
+    for (const balance of balances) {
+      const value = convertAmounts([balance], today, currency, rates.data);
+      if (value === null) {
+        total = null;
+        continue;
+      }
+      byCurrency.set(balance.currency, (byCurrency.get(balance.currency) ?? 0) + value);
+    }
+    const monthly = new Map<string, { inflows: number; outflows: number }>();
+    let missingFlowRate = false;
+    for (const tx of completed) {
+      const date = tx.completed_at!.slice(0, 10);
+      if (tx.amount === null) {
+        missingFlowRate = true;
+        continue;
+      }
+      const value = convertAmounts([{ currency: tx.currency, amount: Number(tx.amount) }], date, currency, rates.data);
+      if (value === null) {
+        missingFlowRate = true;
+        continue;
+      }
+      const month = date.slice(0, 7);
+      const sums = monthly.get(month) ?? { inflows: 0, outflows: 0 };
+      if (value >= 0) sums.inflows += value;
+      else sums.outflows -= value;
+      monthly.set(month, sums);
+    }
+    const flows = missingFlowRate ? null : [...monthly.entries()].sort(([a], [b]) => a.localeCompare(b))
+      .map(([month, values]) => ({ month, ...values, net: values.inflows - values.outflows }));
+    let trend: TrendData[] | null = null;
+    if (reliableHistory) {
+      const points = ends.map((date) => ({
+        month: date.slice(0, 7),
+        balance: convertAmounts(historicalBalances(accounts, transactions, date), date, currency, rates.data),
+      }));
+      if (points.every((point) => point.balance !== null)) {
+        trend = points.map((point) => ({ month: point.month, balance: point.balance! }));
+      }
+    }
+    return {
+      total,
+      distribution: total === null ? null : [...byCurrency.entries()].map(([name, balance]) => ({ name, balance })),
+      flows,
+      trend,
+    };
+  }, [accounts, completed, currency, ends, rates.data, reliableHistory, today, transactions]);
+
+  if (!accounts.length) return null;
+  return <section className="space-y-4">
+    <div>
+      <h3 className="text-lg font-semibold">Analyse consolidée ({currency})</h3>
+      <p className="text-sm text-muted-foreground">
+        Comptes actifs en devises uniquement. Cours de référence journaliers, jusqu'à sept jours avant la date considérée.
+      </p>
+    </div>
+    {rates.isLoading ? <Skeleton className="h-28" /> : rates.isError ? (
+      <p role="alert">Impossible de charger les cours de change pour l'analyse consolidée.</p>
+    ) : analysis && <>
+      {analysis.total === null ? <p role="alert">Solde consolidé indisponible : un solde ou un cours de change manque.</p> :
+      <Card className="bg-card/50 border-border/50">
+        <CardHeader>
+          <CardDescription>Soldes synchronisés, valorisés au {today}</CardDescription>
+          <CardTitle><AmountDisplay value={analysis.total} currency={currency} /></CardTitle>
+        </CardHeader>
+      </Card>}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {analysis.distribution && <CurrencyDistributionChart balances={analysis.distribution} currency={currency} consolidated />}
+        {analysis.flows === null
+          ? <p role="alert">Flux consolidés indisponibles : un montant ou un cours historique manque.</p>
+          : <CashFlowChart data={analysis.flows} currency={currency} consolidated />}
+      </div>
+      {analysis.trend === null
+        ? <p className="text-sm text-muted-foreground">{reliableHistory
+          ? "Historique consolidé indisponible : un cours historique manque."
+          : "Historique consolidé indisponible : les soldes bancaires ne correspondent pas à l'historique des opérations."}</p>
+        : <TreasuryTrendChart data={analysis.trend} currency={currency} consolidated />}
+    </>}
+  </section>;
+}
+
 export function AccountingTreasuryView() {
   const { data: revolutAccounts, isLoading: accountsLoading, error: accountsError } = useOrusRevolutAccounts();
   const { data: transactions, isLoading: txLoading, error: txError } = useOrusRevolutTransactions();
   const [selectedAccountId, setSelectedAccountId] = useState("");
+  const { settings, isLoading: settingsLoading, isError: settingsError } = useSettingsContext();
 
   const isLoading = accountsLoading || txLoading;
   const error = accountsError || txError;
@@ -532,6 +666,10 @@ export function AccountingTreasuryView() {
 
       {/* Revolut Sync Panel */}
       <RevolutSyncPanel />
+
+      {settingsLoading ? <Skeleton className="h-28" /> : settingsError || !settings?.baseCurrency
+        ? <p role="alert">Devise de l'application indisponible pour l'analyse consolidée.</p>
+        : <ConsolidatedTreasury accounts={fiatAccounts} transactions={transactions ?? []} currency={settings.baseCurrency} />}
 
       {selectedAccount && <>
         <div className="flex items-center gap-3">
