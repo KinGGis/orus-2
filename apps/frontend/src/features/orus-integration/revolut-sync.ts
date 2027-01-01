@@ -3,7 +3,7 @@ import { orusSupabase } from "./supabase-client";
 interface BalanceWarning {
   accountName: string;
   currency: string;
-  reason: "unavailable" | "ambiguous" | "mismatch";
+  reason: "unavailable" | "ambiguous" | "mismatch" | "valuation_unavailable";
 }
 
 interface RevolutSyncResult {
@@ -19,6 +19,7 @@ export function formatBalanceWarnings(warnings: BalanceWarning[]): string {
     unavailable: "solde indisponible",
     ambiguous: "ordre des transactions incertain",
     mismatch: "solde différent",
+    valuation_unavailable: "valorisation en EUR indisponible",
   };
   return warnings.map((w) => `${w.accountName} (${w.currency}) : ${reasons[w.reason]}`).join(", ");
 }

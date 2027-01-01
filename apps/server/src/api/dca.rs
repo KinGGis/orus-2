@@ -164,6 +164,12 @@ pub fn actions() -> Vec<DcaAction> {
             schema: object(json!({}), &[]),
         },
         DcaAction {
+            name: "get_bank_reference_rate",
+            description: "Daily reference exchange rate to GBP for a completed bank transaction; not its actual execution rate.",
+            write: false,
+            schema: object(json!({ "transactionId": string("Completed bank transaction row UUID") }), &["transactionId"]),
+        },
+        DcaAction {
             name: "list_internal_flows",
             description: "Transfers between fund accounts, with their costs.",
             write: false,
@@ -997,6 +1003,7 @@ fn dispatch(
         "get_register" => repo.get_register(args),
         "list_charges" => repo.list_charges(args),
         "list_bank_allocations" => repo.list_bank_allocations(),
+        "get_bank_reference_rate" => repo.get_bank_reference_rate(args),
         "list_internal_flows" => repo.list_internal_flows(args),
         "get_fund_assets" => repo.get_fund_assets(args),
         "get_alerts" => repo.get_alerts(),

@@ -26,6 +26,7 @@ Deno.test("returns both legs and balance warnings, and reports storage failures"
   let failNames = false;
   let storedAccounts: Array<{ revolut_account_id: string; name: string }> = [];
   let cashNotes: string[] = [];
+  let cashValues: number[] = [];
   const originalNow = Date.now;
   const history = Array.from({ length: 1001 }, (_, index) => ({
     id: `transaction-${index}`, type: "transfer", state: "completed",
@@ -86,6 +87,10 @@ Deno.test("returns both legs and balance warnings, and reports storage failures"
       return new Response(null, { status: 204 });
     }
     if (url.pathname.endsWith("/rpc/revolut_balance_warnings")) return json([warning]);
+    if (url.pathname.endsWith("/rpc/orus_reference_rate")) {
+      const body = await req.json();
+      return json(body.p_from === "GBP" ? [{ rate: 1.2 }] : []);
+    }
     if (url.pathname.endsWith("/revolut_transactions")) {
       return json([], { headers: { "content-range": "*/0" } });
     }
@@ -112,6 +117,7 @@ Deno.test("returns both legs and balance warnings, and reports storage failures"
     if (url.pathname.endsWith("/cash_positions")) {
       const body = await req.json();
       cashNotes.push(body.notes);
+      cashValues.push(body.value_eur);
       return new Response(null, { status: 201 });
     }
     return json({ error: `Unexpected mock route: ${url.pathname}` }, { status: 404 });
@@ -128,17 +134,23 @@ Deno.test("returns both legs and balance warnings, and reports storage failures"
 
     accounts = [
       { id: "account-a", name: null, currency: "EUR", balance: 0, state: "active" },
-      { id: "account-b", currency: "GBP", balance: 0, state: "active" },
+      { id: "account-b", currency: "GBP", balance: 10, state: "active" },
       { id: "account-c", name: "  ", currency: "USD", balance: 0, state: "active" },
       { id: "account-d", name: "Named", currency: "EUR", balance: 0, state: "active" },
+      { id: "account-e", currency: "LINK", balance: 2, state: "active" },
     ];
     existingNames = [{ revolut_account_id: "account-a", name: "Existing" }];
     storedAccounts = [];
     cashNotes = [];
+    cashValues = [];
     const unnamed = await handleSync(new Request("http://local.test", { method: "POST" }));
     assertEquals(unnamed.status, 200);
-    assertEquals(storedAccounts.map(({ name }) => name), ["Existing", "GBP", "USD", "Named"]);
+    assertEquals(storedAccounts.map(({ name }) => name), ["Existing", "GBP", "USD", "Named", "LINK"]);
     assertEquals(cashNotes, ["Revolut Existing", "Revolut GBP", "Revolut USD", "Revolut Named"]);
+    assertEquals(cashValues, [0, 12, 0, 0]);
+    assertEquals((await unnamed.json()).balance_warnings, [
+      warning, { accountName: "LINK", currency: "LINK", reason: "valuation_unavailable" },
+    ]);
 
     failNames = true;
     const lookupFailure = await handleSync(new Request("http://local.test", { method: "POST" }));

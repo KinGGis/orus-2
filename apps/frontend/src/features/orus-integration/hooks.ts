@@ -333,9 +333,10 @@ export function useOrusRevolutAccounts() {
   });
 }
 
-export function useOrusRevolutTransactions(accountId?: string) {
+export function useOrusRevolutTransactions(accountId?: string, enabled = true) {
   return useQuery({
     queryKey: ["orus", "revolut_transactions", accountId],
+    enabled,
     queryFn: async () => {
       const transactions: OrusRevolutTransaction[] = [];
       let total: number | null = null;
