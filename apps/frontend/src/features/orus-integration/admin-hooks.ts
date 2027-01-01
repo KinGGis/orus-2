@@ -4,6 +4,7 @@
  */
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { orusSupabase } from "./supabase-client";
+import { formatBalanceWarnings, syncRevolut } from "./revolut-sync";
 import { toast } from "sonner";
 import { useCallback, useEffect, useState } from "react";
 
@@ -565,18 +566,23 @@ export function useSyncRevolut() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async () => {
-      const response = await orusSupabase.functions.invoke("revolut-sync");
-
-      if (response.error) throw response.error;
-      return response.data;
-    },
+    mutationFn: syncRevolut,
     onSuccess: (data) => {
+      if (data.balance_warnings.length > 0) {
+        toast.warning("Soldes Revolut à vérifier", {
+          description: formatBalanceWarnings(data.balance_warnings),
+        });
+      } else {
+        toast.success("Synchronisation Revolut réussie", {
+          description: `${data.accounts_synced} comptes, ${data.transactions_synced} transactions`,
+        });
+      }
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["orus", "admin", "revolut"] });
-      queryClient.invalidateQueries({ queryKey: ["orus", "revolut"] });
-      toast.success("Synchronisation Revolut réussie", {
-        description: `${data?.accounts_synced || 0} comptes, ${data?.transactions_synced || 0} transactions`,
-      });
+      queryClient.invalidateQueries({ queryKey: ["orus", "revolut_transactions"] });
+      queryClient.invalidateQueries({ queryKey: ["orus", "revolut_accounts"] });
+      queryClient.invalidateQueries({ queryKey: ["orus", "revolut_sync_logs"] });
     },
     onError: (error: Error) => {
       toast.error(`Erreur: ${error.message}`);

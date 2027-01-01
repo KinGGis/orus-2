@@ -42,7 +42,9 @@ import {
 } from "@wealthfolio/ui/components/ui/select";
 import { useToast } from "@wealthfolio/ui/components/ui/use-toast";
 
-import { dcaAction, useDcaMutation, useDcaQuery, type DcaArgs } from "@/features/orus-integration";
+import {
+  dcaAction, useDcaMutation, useDcaQuery, useOrusRevolutTransactions, type DcaArgs,
+} from "@/features/orus-integration";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>;
@@ -123,9 +125,48 @@ interface Field {
     | "select"
     | "textarea"
     | "checkbox"
-    | "shareholder";
+    | "shareholder"
+    | "transaction"
+    | "charge";
   options?: string[];
   required?: boolean;
+  direction?: "debit" | "credit";
+}
+
+function TransactionSelect({ value, onChange, direction }: {
+  value: string; onChange: (v: string) => void; direction?: "debit" | "credit";
+}) {
+  const { data, isLoading, error } = useOrusRevolutTransactions();
+  if (error) return <span className="text-destructive text-sm">Impossible de charger les transactions : {(error as Error).message}</span>;
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger><SelectValue placeholder={isLoading ? "Chargement…" : "Choisir une transaction"} /></SelectTrigger>
+      <SelectContent>
+        {(data ?? []).filter((t) => t.state === "completed" && t.revolut_leg_id != null &&
+          (direction === "debit" ? Number(t.amount) < 0 : direction === "credit" ? Number(t.amount) > 0 : Number(t.amount) !== 0))
+          .map((t) => (
+            <SelectItem key={t.id} value={t.id}>
+              {day(t.completed_at)} · {t.merchant_name || t.description || t.revolut_transaction_id} · {num(t.amount)} {t.currency}
+            </SelectItem>
+          ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function ChargeSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { data, error } = useDcaQuery<Row[]>("list_charges", { openReceivablesOnly: true });
+  if (error) return <span className="text-destructive text-sm">Impossible de charger les créances : {(error as Error).message}</span>;
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger><SelectValue placeholder="Choisir une créance" /></SelectTrigger>
+      <SelectContent>
+        {(data ?? []).map((charge) => (
+          <SelectItem key={charge.id} value={charge.id}>{charge.label} · reste {gbp(charge.remaining_gbp)}</SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 }
 
 function ShareholderSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
@@ -153,7 +194,7 @@ function toInput(value: unknown, type: Field["type"]): string {
   return text(value);
 }
 
-function ActionButton({
+export function ActionButton({
   label,
   title,
   description,
@@ -262,6 +303,10 @@ function ActionButton({
                   </Select>
                 ) : field.type === "shareholder" ? (
                   <ShareholderSelect value={values[field.name] ?? ""} onChange={set(field.name)} />
+                ) : field.type === "transaction" ? (
+                  <TransactionSelect value={values[field.name] ?? ""} onChange={set(field.name)} direction={field.direction} />
+                ) : field.type === "charge" ? (
+                  <ChargeSelect value={values[field.name] ?? ""} onChange={set(field.name)} />
                 ) : field.type === "textarea" ? (
                   <Textarea
                     value={values[field.name] ?? ""}
@@ -336,23 +381,22 @@ const SUBSCRIBER_FIELDS: Field[] = [
   { name: "notes", label: "Notes", type: "textarea" },
 ];
 
-const PAYMENT_FIELDS: Field[] = [
+export const PAYMENT_FIELDS: Field[] = [
+  { name: "transactionId", label: "Transaction reçue", type: "transaction", direction: "credit", required: true },
   { name: "userId", label: "Actionnaire (vide si non identifié)", type: "shareholder" },
   { name: "amount", label: "Montant reçu", type: "number", required: true },
   { name: "currency", label: "Devise", type: "select", options: CURRENCIES },
-  { name: "valueDate", label: "Date de valeur", type: "date", required: true },
+  { name: "valueDate", label: "Date de valeur (date bancaire par défaut)", type: "date" },
   { name: "fxRate", label: "Taux vers GBP (si non GBP)", type: "number" },
   { name: "amountGbp", label: "Montant GBP (si connu)", type: "number" },
-  { name: "status", label: "Statut", type: "select", options: PAYMENT_STATUSES },
-  { name: "period", label: "Mois de clôture (forcer)", type: "month" },
   { name: "bankReference", label: "Référence bancaire" },
   { name: "receivingAccount", label: "Compte de réception" },
-  { name: "externalId", label: "Id transaction bancaire" },
   { name: "notes", label: "Notes", type: "textarea" },
 ];
 
-const CHARGE_FIELDS: Field[] = [
-  { name: "period", label: "Mois", type: "month", required: true },
+export const CHARGE_FIELDS: Field[] = [
+  { name: "transactionId", label: "Transaction débitée", type: "transaction", direction: "debit", required: true },
+  { name: "period", label: "Mois (mois bancaire par défaut)", type: "month" },
   { name: "label", label: "Libellé", required: true },
   { name: "amount", label: "Montant", type: "number", required: true },
   { name: "currency", label: "Devise", type: "select", options: CURRENCIES },
@@ -368,13 +412,15 @@ const CHARGE_FIELDS: Field[] = [
   { name: "notes", label: "Notes", type: "textarea" },
 ];
 
-const FLOW_FIELDS: Field[] = [
-  { name: "period", label: "Mois", type: "month", required: true },
+export const FLOW_FIELDS: Field[] = [
+  { name: "transactionId", label: "Transaction bancaire", type: "transaction", required: true },
+  { name: "period", label: "Mois (mois bancaire par défaut)", type: "month" },
   { name: "fromPocket", label: "Compte source (ex. Revolut, Interactive Brokers)", required: true },
   { name: "toPocket", label: "Compte destination", required: true },
   { name: "amount", label: "Montant", type: "number", required: true },
   { name: "currency", label: "Devise", type: "select", options: CURRENCIES },
   { name: "fxRate", label: "Taux vers GBP", type: "number" },
+  { name: "amountGbp", label: "Montant GBP", type: "number" },
   { name: "fees", label: "Frais", type: "number" },
   { name: "feesCurrency", label: "Devise des frais", type: "select", options: CURRENCIES },
   { name: "feesFxRate", label: "Taux des frais vers GBP", type: "number" },
@@ -767,8 +813,26 @@ function PaymentsTab() {
                 </TableCell>
                 <TableCell>
                   <StatusBadge value={p.status} />
+                  {Number(p.bankAllocated) < Number(p.amount) && (
+                    <Badge variant="destructive" className="ml-1">À rapprocher</Badge>
+                  )}
                 </TableCell>
                 <TableCell className="space-x-1 whitespace-nowrap text-right">
+                  {Number(p.bankAllocated) < Number(p.amount) && (
+                    <ActionButton
+                      label="Rapprocher"
+                      title="Rapprocher le paiement historique"
+                      action="match_bank_entry"
+                      fixed={{ kind: "dca_payment", targetId: p.id }}
+                      initial={{ amount: Number(p.amount) - Number(p.bankAllocated) }}
+                      fields={[
+                        { name: "transactionId", label: "Transaction reçue", type: "transaction", direction: "credit", required: true },
+                        { name: "amount", label: "Montant affecté", type: "number", required: true },
+                        { name: "amountGbp", label: "Montant GBP", type: "number" },
+                        { name: "fxRate", label: "Taux vers GBP", type: "number" },
+                      ]}
+                    />
+                  )}
                   {!p.userId && (
                     <ActionButton
                       label="Attribuer"
@@ -792,7 +856,7 @@ function PaymentsTab() {
                       title="Modifier le paiement"
                       action="update_payment"
                       fixed={{ paymentId: p.id }}
-                      fields={PAYMENT_FIELDS}
+                      fields={PAYMENT_FIELDS.filter((field) => ["userId", "bankReference", "notes"].includes(field.name))}
                       initial={p}
                       variant="ghost"
                     />
@@ -1174,6 +1238,9 @@ export function ChargesTab() {
                   <TableCell>{month(c.period)}</TableCell>
                   <TableCell>
                     {c.label}
+                    {Number(c.bank_allocated) < Number(c.amount) && (
+                      <Badge variant="destructive" className="ml-1">À rapprocher</Badge>
+                    )}
                     {c.decision && (
                       <div className="text-muted-foreground text-xs">{c.decision}</div>
                     )}
@@ -1184,33 +1251,56 @@ export function ChargesTab() {
                   <TableCell className="text-right">{gbp(c.amount_gbp)}</TableCell>
                   <TableCell>{c.allocation}</TableCell>
                   <TableCell>
-                    <StatusBadge
-                      value={c.receivable_status === "not_applicable" ? null : c.receivable_status}
-                    />{" "}
-                    {c.receivable_gbp != null &&
-                      c.receivable_status !== "not_applicable" &&
-                      gbp(c.receivable_gbp)}
+                    {c.receivable_status !== "not_applicable" && (
+                      <>
+                        <StatusBadge value={c.resolution === "waived" ? "Abandonnée" : Number(c.remaining_gbp) === 0 ? "Soldée" : c.resolution === "retained" ? "Close · actif conservé" : "open"} />{" "}
+                        {gbp(c.remaining_gbp)}
+                      </>
+                    )}
                   </TableCell>
-                  <TableCell className="text-right">
+                  <TableCell className="space-x-1 text-right">
+                    {Number(c.bank_allocated) < Number(c.amount) && (
+                      <ActionButton label="Rapprocher" title="Rapprocher la charge historique"
+                        action="match_bank_entry" fixed={{ kind: "charge_debit", targetId: c.id }}
+                        initial={{ amount: Number(c.amount) - Number(c.bank_allocated) }}
+                        fields={[
+                          { name: "transactionId", label: "Transaction débitée", type: "transaction", direction: "debit", required: true },
+                          { name: "amount", label: "Montant affecté", type: "number", required: true },
+                          { name: "amountGbp", label: "Montant GBP", type: "number" },
+                          { name: "fxRate", label: "Taux vers GBP", type: "number" },
+                        ]} />
+                    )}
+                    {Number(c.remaining_gbp) > 0 && (
+                      <ActionButton label="Remboursement" title="Rapprocher un remboursement"
+                        action="match_bank_entry" fixed={{ kind: "charge_reimbursement", targetId: c.id }}
+                        fields={[
+                          { name: "transactionId", label: "Transaction reçue", type: "transaction", direction: "credit", required: true },
+                          { name: "amount", label: "Montant reçu", type: "number", required: true },
+                          { name: "amountGbp", label: "Montant GBP", type: "number" },
+                          { name: "fxRate", label: "Taux vers GBP", type: "number" },
+                        ]} />
+                    )}
+                    {Number(c.remaining_gbp) > 0 && !c.resolution && (
+                      <ActionButton label="Clore" title="Clore la créance partiellement remboursée"
+                        description="Choisissez retained pour conserver le solde à l'actif, ou waived pour l'abandonner."
+                        action="resolve_charge_receivable" fixed={{ chargeId: c.id }}
+                        fields={[
+                          { name: "resolution", label: "Décision", type: "select", options: ["retained", "waived"], required: true },
+                          { name: "reason", label: "Justification", type: "textarea", required: true },
+                        ]} />
+                    )}
+                    {c.resolution_id && (
+                      <ActionButton label="Annuler décision" title="Annuler la décision sur la créance"
+                        action="reverse_charge_resolution" fixed={{ resolutionId: c.resolution_id }}
+                        fields={[{ name: "reason", label: "Motif de correction", type: "textarea", required: true }]} />
+                    )}
                     <ActionButton
                       label="Modifier"
                       title="Modifier la charge"
                       action="update_charge"
                       fixed={{ chargeId: c.id }}
-                      initial={{
-                        receivableStatus: c.receivable_status,
-                        receivableGbp: c.receivable_gbp,
-                        decision: c.decision,
-                        notes: c.notes,
-                      }}
+                      initial={{ decision: c.decision, notes: c.notes }}
                       fields={[
-                        {
-                          name: "receivableStatus",
-                          label: "Créance",
-                          type: "select",
-                          options: ["not_applicable", "open", "settled", "impaired"],
-                        },
-                        { name: "receivableGbp", label: "Créance GBP", type: "number" },
                         { name: "decision", label: "Décision" },
                         { name: "notes", label: "Notes", type: "textarea" },
                       ]}
@@ -1256,7 +1346,18 @@ export function ChargesTab() {
                   <TableCell>
                     {f.from_pocket} → {f.to_pocket}
                   </TableCell>
-                  <TableCell className="text-right">
+                  <TableCell className="space-x-1 text-right">
+                    {Number(f.bank_allocated) < Number(f.amount) && (
+                      <ActionButton label="Rapprocher" title="Rapprocher le flux historique"
+                        action="match_bank_entry" fixed={{ kind: "internal_flow", targetId: f.id }}
+                        initial={{ amount: Number(f.amount) - Number(f.bank_allocated) }}
+                        fields={[
+                          { name: "transactionId", label: "Transaction bancaire", type: "transaction", required: true },
+                          { name: "amount", label: "Montant affecté", type: "number", required: true },
+                          { name: "amountGbp", label: "Montant GBP", type: "number" },
+                          { name: "fxRate", label: "Taux vers GBP", type: "number" },
+                        ]} />
+                    )}
                     {num(f.amount)} {f.currency}
                   </TableCell>
                   <TableCell className="text-right">{gbp(f.fees_gbp)}</TableCell>
@@ -1271,12 +1372,10 @@ export function ChargesTab() {
                       fixed={{ flowId: f.id }}
                       initial={{
                         justification: f.justification,
-                        flowDate: f.flow_date,
                         notes: f.notes,
                       }}
                       fields={[
                         { name: "justification", label: "Justification", type: "textarea" },
-                        { name: "flowDate", label: "Date", type: "date" },
                         { name: "notes", label: "Notes", type: "textarea" },
                       ]}
                       variant="ghost"

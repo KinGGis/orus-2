@@ -118,3 +118,34 @@ Not shared today:
 - Wealthfolio core data across multiple independent Render backends
 
 That limitation disappears only once the web backend uses the PostgreSQL storage integration instead of the SQLite storage path.
+
+## Revolut transaction legs
+
+Deploy the updated `revolut-sync` Supabase Edge Function **before** starting
+Render with migration `00000000000017_revolut_transaction_legs`. Do not run
+a synchronization between those deployments: the new function requires the
+migration, while the old function cannot safely write after it. Then deploy
+the frontend and run a synchronization from the treasury page.
+
+The synchronization attempts to read all history available through Revolut,
+with pagination and smaller date ranges when Revolut returns HTTP 504. A timeout
+or execution limit can still interrupt a long import. Completed batches and
+the cursor are saved; retrying resumes from the last checkpoint. A crashed
+worker's lease expires after two minutes. A successful retry is required, and full historical coverage should still be
+checked against bank statements. It preserves old row IDs and only identifies a
+legacy row when
+exactly one returned leg matches its account, amount, and currency. Missing,
+ambiguous, changed, or reverted transactions make the synchronization fail
+with references to review; no automatic match is made. Unidentified legacy
+rows are marked in the transaction history. Previously published closings are
+not automatically recalculated after historical legs are recovered.
+The last available transaction balance is also compared with the current
+account balance; a mismatch or insufficient data is displayed as a warning,
+not as proof that the full history reconciles.
+
+New charges, internal flows and payments must remain fully linked to bank
+transactions. Their source can be corrected atomically to another transaction
+with the same date and currency; the reversal and replacement are journalled.
+
+The migration cannot be rolled back once a transaction has multiple stored
+legs unless those rows are first resolved without losing data.
