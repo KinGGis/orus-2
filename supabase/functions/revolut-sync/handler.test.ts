@@ -19,6 +19,13 @@ Deno.test("returns both legs and balance warnings, and reports storage failures"
   let resumeMode = false;
   let pauseAfterCheckpoint = false;
   let clockOffset = 0;
+  let accounts: Array<{ id: string; name?: string | null; currency: string; balance: number; state: string }> = [
+    { id: "account-a", name: "Test", currency: "EUR", balance: 0, state: "active" },
+  ];
+  let existingNames: Array<{ revolut_account_id: string; name: string }> = [];
+  let failNames = false;
+  let storedAccounts: Array<{ revolut_account_id: string; name: string }> = [];
+  let cashNotes: string[] = [];
   const originalNow = Date.now;
   const history = Array.from({ length: 1001 }, (_, index) => ({
     id: `transaction-${index}`, type: "transfer", state: "completed",
@@ -37,7 +44,7 @@ Deno.test("returns both legs and balance warnings, and reports storage failures"
     const req = new Request(input, init);
     const url = new URL(req.url);
     if (url.pathname === "/api/1.0/accounts") {
-      return json([{ id: "account-a", name: "Test", currency: "EUR", balance: 0, state: "active" }]);
+      return json(accounts);
     }
     if (url.pathname === "/api/1.0/transactions") {
       if (resumeMode) {
@@ -93,7 +100,18 @@ Deno.test("returns both legs and balance warnings, and reports storage failures"
       logStatus = body.status;
       return new Response(null, { status: 204 });
     }
-    if (url.pathname.endsWith("/revolut_accounts") || url.pathname.endsWith("/cash_positions")) {
+    if (url.pathname.endsWith("/revolut_accounts")) {
+      if (req.method === "GET") {
+        return failNames ? json({ message: "simulated failure" }, { status: 500 }) : json(existingNames);
+      }
+      const body = await req.json();
+      if (!body.name) return json({ message: "name is required" }, { status: 400 });
+      storedAccounts.push(body);
+      return new Response(null, { status: 201 });
+    }
+    if (url.pathname.endsWith("/cash_positions")) {
+      const body = await req.json();
+      cashNotes.push(body.notes);
       return new Response(null, { status: 201 });
     }
     return json({ error: `Unexpected mock route: ${url.pathname}` }, { status: 404 });
@@ -107,6 +125,26 @@ Deno.test("returns both legs and balance warnings, and reports storage failures"
     assertEquals(payload.balance_warnings, [warning]);
     assertEquals(receivedLegs, 2);
     assertEquals(logStatus, "completed");
+
+    accounts = [
+      { id: "account-a", name: null, currency: "EUR", balance: 0, state: "active" },
+      { id: "account-b", currency: "GBP", balance: 0, state: "active" },
+      { id: "account-c", name: "  ", currency: "USD", balance: 0, state: "active" },
+      { id: "account-d", name: "Named", currency: "EUR", balance: 0, state: "active" },
+    ];
+    existingNames = [{ revolut_account_id: "account-a", name: "Existing" }];
+    storedAccounts = [];
+    cashNotes = [];
+    const unnamed = await handleSync(new Request("http://local.test", { method: "POST" }));
+    assertEquals(unnamed.status, 200);
+    assertEquals(storedAccounts.map(({ name }) => name), ["Existing", "GBP", "USD", "Named"]);
+    assertEquals(cashNotes, ["Revolut Existing", "Revolut GBP", "Revolut USD", "Revolut Named"]);
+
+    failNames = true;
+    const lookupFailure = await handleSync(new Request("http://local.test", { method: "POST" }));
+    assertEquals(lookupFailure.status, 500);
+    assertEquals((await lookupFailure.json()).error, "Impossible de récupérer les noms des comptes Revolut");
+    failNames = false;
 
     failBatch = true;
     const failure = await handleSync(new Request("http://local.test", { method: "POST" }));

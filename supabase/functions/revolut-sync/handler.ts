@@ -13,7 +13,7 @@ const corsHeaders = {
 
 interface RevolutAccount {
   id: string;
-  name: string;
+  name?: string | null;
   balance: number;
   currency: string;
   state: string;
@@ -135,8 +135,24 @@ export async function handleSync(req: Request): Promise<Response> {
     const accounts: RevolutAccount[] = await accountsResponse.json();
     console.log(`Found ${accounts.length} accounts`);
 
+    const unnamedAccountIds = accounts
+      .filter((account) => !account.name?.trim())
+      .map((account) => account.id);
+    const existingNames = new Map<string, string>();
+    if (unnamedAccountIds.length > 0) {
+      const { data, error } = await supabase
+        .from('revolut_accounts')
+        .select('revolut_account_id,name')
+        .in('revolut_account_id', unnamedAccountIds);
+      if (error) throw new Error("Impossible de récupérer les noms des comptes Revolut");
+      for (const row of data) {
+        if (row.name?.trim()) existingNames.set(row.revolut_account_id, row.name);
+      }
+    }
+
     // Stocker les comptes
     for (const account of accounts) {
+      account.name = account.name?.trim() || existingNames.get(account.id) || account.currency;
       const { error } = await supabase
         .from('revolut_accounts')
         .upsert({
