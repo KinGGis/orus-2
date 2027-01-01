@@ -19,5 +19,26 @@ export const orusSupabase = createClient<OrusDatabase>(SUPABASE_URL, SUPABASE_AN
   },
 });
 
+interface ReferenceRateDatabase {
+  public: {
+    Tables: Record<string, never>;
+    Views: Record<string, never>;
+    Functions: {
+      orus_reference_rate: {
+        Args: { p_from: string; p_to: string; p_date: string };
+        Returns: { rate: number; rate_date: string; source: string }[];
+      };
+    };
+  };
+}
+
+export const orusReferenceRates = createClient<ReferenceRateDatabase>(SUPABASE_URL, SUPABASE_ANON_KEY, {
+  accessToken: async () => {
+    const { data, error } = await orusSupabase.auth.getSession();
+    if (error) throw error;
+    return data.session?.access_token ?? null;
+  },
+});
+
 // Re-export for convenience
 export { SUPABASE_URL };
