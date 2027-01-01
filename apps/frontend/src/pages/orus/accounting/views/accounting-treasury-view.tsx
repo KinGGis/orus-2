@@ -2,7 +2,7 @@
  * AccountingTreasuryView - Treasury/Cash management view
  * Shows currency balances from Revolut accounts, cash flow charts, and treasury analysis
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   Card,
   CardContent,
@@ -13,7 +13,7 @@ import {
 import { Badge } from "@wealthfolio/ui/components/ui/badge";
 import { Button } from "@wealthfolio/ui/components/ui/button";
 import { Skeleton } from "@wealthfolio/ui/components/ui/skeleton";
-import { AmountDisplay } from "@wealthfolio/ui";
+import { AmountDisplay, worldCurrencies } from "@wealthfolio/ui";
 import {
   PieChart,
   Pie,
@@ -29,7 +29,7 @@ import {
   AreaChart,
   Area,
 } from "recharts";
-import { Wallet, TrendingUp, TrendingDown, DollarSign, Euro, Coins, RefreshCw, CheckCircle, XCircle, Loader2, Landmark } from "lucide-react";
+import { Wallet, DollarSign, Euro, Coins, RefreshCw, CheckCircle, XCircle, Loader2, Landmark } from "lucide-react";
 import { format } from "date-fns";
 import { fr } from "date-fns/locale";
 import { toast } from "sonner";
@@ -49,9 +49,6 @@ import {
 interface CurrencyBalance {
   currency: string;
   balance: number;
-  percentageOfTotal: number;
-  icon: React.ReactNode;
-  color: string;
 }
 
 interface CashFlowData {
@@ -78,19 +75,11 @@ const CURRENCY_CONFIG: Record<string, { icon: React.ReactNode; color: string; la
 };
 
 const CHART_COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"];
+const FIAT_CURRENCIES = new Set(worldCurrencies.map(({ value }) => value));
 
 // =====================================================
 // HELPER FUNCTIONS
 // =====================================================
-
-const formatCurrency = (value: number, currency = "EUR"): string => {
-  if (!/^[A-Za-z]{3}$/.test(currency)) return `${value.toLocaleString("fr-FR")} ${currency}`;
-  return new Intl.NumberFormat("fr-FR", {
-    style: "currency",
-    currency,
-    maximumFractionDigits: 0,
-  }).format(value);
-};
 
 const formatCompactCurrency = (value: number): string => {
   if (Math.abs(value) >= 1000000) {
@@ -102,11 +91,14 @@ const formatCompactCurrency = (value: number): string => {
   return value.toFixed(0);
 };
 
+const formatExactCurrency = (value: number, currency: string): string =>
+  new Intl.NumberFormat("fr-FR", { style: "currency", currency }).format(value);
+
 // =====================================================
 // COMPONENTS
 // =====================================================
 
-function CurrencyBalanceCard({ balance, showPercentage }: { balance: CurrencyBalance; showPercentage: boolean }) {
+function CurrencyBalanceCard({ balance }: { balance: CurrencyBalance }) {
   const config = CURRENCY_CONFIG[balance.currency] || { icon: <Coins className="h-5 w-5" />, color: "#6b7280", label: balance.currency };
   
   return (
@@ -127,27 +119,28 @@ function CurrencyBalanceCard({ balance, showPercentage }: { balance: CurrencyBal
               </p>
             </div>
           </div>
-          {showPercentage && <Badge variant="outline" className="text-xs">{balance.percentageOfTotal.toFixed(1)}%</Badge>}
         </div>
       </CardContent>
     </Card>
   );
 }
 
-function CurrencyDistributionChart({ balances }: { balances: CurrencyBalance[] }) {
-  const data = balances.map((b) => ({
-    name: b.currency,
+function CurrencyDistributionChart({ balances, currency }: { balances: { name: string; balance: number }[]; currency: string }) {
+  const data = balances.filter((b) => b.balance > 0).map((b, index) => ({
+    name: b.name,
     value: b.balance,
-    color: CURRENCY_CONFIG[b.currency]?.color || CHART_COLORS[0],
+    color: CHART_COLORS[index % CHART_COLORS.length],
   }));
+  const hasNegative = balances.some((b) => b.balance < 0);
 
   return (
     <Card className="bg-card/50 border-border/50">
       <CardHeader>
-        <CardTitle className="text-base">Répartition par devise</CardTitle>
-        <CardDescription>Distribution de la trésorerie par devise</CardDescription>
+        <CardTitle className="text-base">Répartition des comptes en {currency}</CardTitle>
+        <CardDescription>Soldes des comptes dans la devise sélectionnée</CardDescription>
       </CardHeader>
       <CardContent className="h-64">
+        {hasNegative ? <p>Répartition indisponible : un compte a un solde négatif.</p> : data.length === 0 ? <p>Aucun solde positif dans cette devise.</p> :
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
             <Pie
@@ -165,27 +158,28 @@ function CurrencyDistributionChart({ balances }: { balances: CurrencyBalance[] }
               ))}
             </Pie>
             <Tooltip 
-              formatter={(value) => formatCompactCurrency(value as number)}
+              formatter={(value) => formatExactCurrency(Number(value), currency)}
               contentStyle={{ 
                 backgroundColor: 'hsl(var(--card))', 
                 border: '1px solid hsl(var(--border))' 
               }}
             />
           </PieChart>
-        </ResponsiveContainer>
+        </ResponsiveContainer>}
       </CardContent>
     </Card>
   );
 }
 
-function CashFlowChart({ data }: { data: CashFlowData[] }) {
+function CashFlowChart({ data, currency }: { data: CashFlowData[]; currency: string }) {
   return (
     <Card className="bg-card/50 border-border/50">
       <CardHeader>
         <CardTitle className="text-base">Flux de trésorerie</CardTitle>
-        <CardDescription>Entrées et sorties de cash par mois</CardDescription>
+        <CardDescription>Entrées et sorties du compte sélectionné en {currency}</CardDescription>
       </CardHeader>
       <CardContent className="h-64">
+        {data.length === 0 ? <p>Aucune opération terminée pour ce compte.</p> :
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={data}>
             <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
@@ -200,7 +194,7 @@ function CashFlowChart({ data }: { data: CashFlowData[] }) {
               tickFormatter={formatCompactCurrency}
             />
             <Tooltip 
-              formatter={(value) => formatCompactCurrency(value as number)}
+              formatter={(value) => formatExactCurrency(Number(value), currency)}
               contentStyle={{ 
                 backgroundColor: 'hsl(var(--card))', 
                 border: '1px solid hsl(var(--border))' 
@@ -210,20 +204,21 @@ function CashFlowChart({ data }: { data: CashFlowData[] }) {
             <Bar dataKey="inflows" fill="#10b981" name="Entrées" radius={[4, 4, 0, 0]} />
             <Bar dataKey="outflows" fill="#ef4444" name="Sorties" radius={[4, 4, 0, 0]} />
           </BarChart>
-        </ResponsiveContainer>
+        </ResponsiveContainer>}
       </CardContent>
     </Card>
   );
 }
 
-function TreasuryTrendChart({ data }: { data: TrendData[] }) {
+function TreasuryTrendChart({ data, currency }: { data: TrendData[]; currency: string }) {
   return (
     <Card className="bg-card/50 border-border/50">
       <CardHeader>
         <CardTitle className="text-base">Évolution de la trésorerie</CardTitle>
-        <CardDescription>Solde total sur les 12 derniers mois</CardDescription>
+        <CardDescription>Solde après la dernière opération mensuelle du compte sélectionné en {currency}</CardDescription>
       </CardHeader>
       <CardContent className="h-64">
+        {data.length === 0 ? <p>Aucun solde historique fiable pour ce compte.</p> :
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={data}>
             <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
@@ -238,7 +233,7 @@ function TreasuryTrendChart({ data }: { data: TrendData[] }) {
               tickFormatter={formatCompactCurrency}
             />
             <Tooltip 
-              formatter={(value) => formatCompactCurrency(value as number)}
+              formatter={(value) => formatExactCurrency(Number(value), currency)}
               contentStyle={{ 
                 backgroundColor: 'hsl(var(--card))', 
                 border: '1px solid hsl(var(--border))' 
@@ -254,7 +249,7 @@ function TreasuryTrendChart({ data }: { data: TrendData[] }) {
               name="Solde"
             />
           </AreaChart>
-        </ResponsiveContainer>
+        </ResponsiveContainer>}
       </CardContent>
     </Card>
   );
@@ -372,47 +367,45 @@ function RevolutSyncPanel() {
 
 export function AccountingTreasuryView() {
   const { data: revolutAccounts, isLoading: accountsLoading, error: accountsError } = useOrusRevolutAccounts();
-  const { data: transactions, isLoading: txLoading } = useOrusRevolutTransactions();
+  const { data: transactions, isLoading: txLoading, error: txError } = useOrusRevolutTransactions();
+  const [selectedAccountId, setSelectedAccountId] = useState("");
 
   const isLoading = accountsLoading || txLoading;
-  const error = accountsError;
+  const error = accountsError || txError;
+  const fiatAccounts = useMemo(() => (revolutAccounts ?? []).filter(
+    (account) => account.state === "active" && FIAT_CURRENCIES.has(account.currency),
+  ), [revolutAccounts]);
+  const otherAccounts = useMemo(() => (revolutAccounts ?? []).filter(
+    (account) => account.state === "active" && !FIAT_CURRENCIES.has(account.currency) && Number(account.balance) !== 0,
+  ), [revolutAccounts]);
+  const selectedAccount = fiatAccounts.find((account) => account.revolut_account_id === selectedAccountId)
+    ?? fiatAccounts.find((account) => account.currency === "EUR")
+    ?? fiatAccounts[0];
+  const selectedTransactions = useMemo(() => (transactions ?? []).filter(
+    (transaction) => transaction.revolut_account_id === selectedAccount?.revolut_account_id
+      && transaction.currency === selectedAccount?.currency
+      && transaction.completed_at && transaction.state?.toLowerCase() === "completed",
+  ), [transactions, selectedAccount]);
 
-  // Calculate currency balances from Revolut accounts
   const currencyBalances = useMemo<CurrencyBalance[]>(() => {
-    if (!revolutAccounts?.length) {
-      return [];
-    }
-
-    // Group by currency and sum balances
     const balancesByCurrency: Record<string, number> = {};
-    revolutAccounts.forEach((account) => {
-      const currency = account.currency || "EUR";
-      balancesByCurrency[currency] = (balancesByCurrency[currency] || 0) + (account.balance || 0);
+    fiatAccounts.forEach((account) => {
+      balancesByCurrency[account.currency] = (balancesByCurrency[account.currency] || 0) + Number(account.balance);
     });
-
-    const total = Object.values(balancesByCurrency).reduce((sum, val) => sum + Math.abs(val), 0);
-
     return Object.entries(balancesByCurrency)
-      .map(([currency, balance]) => ({
-        currency,
-        balance,
-        percentageOfTotal: total > 0 ? (Math.abs(balance) / total) * 100 : 0,
-        icon: CURRENCY_CONFIG[currency]?.icon || <Coins />,
-        color: CURRENCY_CONFIG[currency]?.color || "#6b7280",
-      }))
-      .sort((a, b) => b.balance - a.balance);
-  }, [revolutAccounts]);
+      .map(([currency, balance]) => ({ currency, balance }))
+      .sort((a, b) => a.currency.localeCompare(b.currency));
+  }, [fiatAccounts]);
 
   // Calculate cash flow data from transactions
   const cashFlowData = useMemo<CashFlowData[]>(() => {
-    if (!transactions?.length) {
+    if (!selectedTransactions.length) {
       return [];
     }
 
     // Group transactions by month
     const monthlyData: Record<string, { inflows: number; outflows: number }> = {};
-    transactions
-      .filter(tx => tx.completed_at && tx.state?.toLowerCase() === "completed")
+    selectedTransactions
       .forEach((tx) => {
         const date = new Date(tx.completed_at!);
         const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
@@ -421,7 +414,7 @@ export function AccountingTreasuryView() {
           monthlyData[monthKey] = { inflows: 0, outflows: 0 };
         }
         
-        const amount = tx.amount || 0;
+        const amount = Number(tx.amount);
         if (amount > 0) {
           monthlyData[monthKey].inflows += amount;
         } else {
@@ -437,31 +430,37 @@ export function AccountingTreasuryView() {
       .map(([key, data]) => {
         const [, month] = key.split("-");
         return {
-          month: monthNames[parseInt(month) - 1],
+          month: `${monthNames[parseInt(month) - 1]} ${key.slice(0, 4)}`,
           inflows: data.inflows,
           outflows: data.outflows,
           net: data.inflows - data.outflows,
         };
       });
-  }, [transactions]);
+  }, [selectedTransactions]);
 
   // Calculate trend data from transactions
   const trendData = useMemo<TrendData[]>(() => {
-    if (!transactions?.length) {
+    if (!selectedTransactions.length) {
       return [];
     }
 
     // Calculate cumulative balance by month
-    const sortedTx = [...transactions]
-      .filter(tx => tx.completed_at && tx.state?.toLowerCase() === "completed" && tx.balance_after !== null)
+    const sortedTx = [...selectedTransactions]
       .sort((a, b) => new Date(a.completed_at!).getTime() - new Date(b.completed_at!).getTime());
 
-    // Get last transaction balance per month
-    const monthlyBalances: Record<string, number> = {};
+    const monthlyBalances: Record<string, { timestamp: string; balance: number | null; ambiguous: boolean }> = {};
     sortedTx.forEach((tx) => {
       const date = new Date(tx.completed_at!);
       const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-      monthlyBalances[monthKey] = tx.balance_after || 0;
+      const timestamp = date.toISOString();
+      const balance = tx.balance_after === null ? null : Number(tx.balance_after);
+      const previous = monthlyBalances[monthKey];
+      monthlyBalances[monthKey] = {
+        timestamp,
+        balance,
+        ambiguous: previous?.timestamp === timestamp
+          && (previous.ambiguous || previous.balance !== balance),
+      };
     });
 
     const monthNames = ["Jan", "Fév", "Mar", "Avr", "Mai", "Juin", "Juil", "Août", "Sep", "Oct", "Nov", "Déc"];
@@ -469,34 +468,15 @@ export function AccountingTreasuryView() {
     return Object.entries(monthlyBalances)
       .sort((a, b) => a[0].localeCompare(b[0]))
       .slice(-12)
-      .map(([key, balance]) => {
+      .filter(([, value]) => value.balance !== null && !value.ambiguous)
+      .map(([key, value]) => {
         const [, month] = key.split("-");
         return {
-          month: monthNames[parseInt(month) - 1],
-          balance: Math.abs(balance),
+          month: `${monthNames[parseInt(month) - 1]} ${key.slice(0, 4)}`,
+          balance: value.balance!,
         };
       });
-  }, [transactions]);
-
-  // Calculate summary stats
-  const stats = useMemo(() => {
-    const totalBalance = currencyBalances.reduce((sum, b) => sum + b.balance, 0);
-    const lastMonthCashFlow = cashFlowData[cashFlowData.length - 1];
-    const avgMonthlyInflows = cashFlowData.reduce((sum, d) => sum + d.inflows, 0) / (cashFlowData.length || 1);
-    const avgMonthlyOutflows = cashFlowData.reduce((sum, d) => sum + d.outflows, 0) / (cashFlowData.length || 1);
-
-    return {
-      totalBalance,
-      lastMonthNet: lastMonthCashFlow?.net || 0,
-      avgMonthlyInflows,
-      avgMonthlyOutflows,
-      runway: avgMonthlyOutflows > 0 ? Math.round(totalBalance / avgMonthlyOutflows) : 999,
-    };
-  }, [currencyBalances, cashFlowData]);
-  const mixedCurrencies = new Set([
-    ...(revolutAccounts ?? []).filter((account) => Number(account.balance) !== 0).map((account) => account.currency),
-    ...(transactions ?? []).filter((transaction) => Number(transaction.amount) !== 0).map((transaction) => transaction.currency),
-  ]).size > 1;
+  }, [selectedTransactions]);
 
   // Get last sync time
   const lastSynced = useMemo(() => {
@@ -530,21 +510,10 @@ export function AccountingTreasuryView() {
         <div>
           <h2 className="text-xl font-bold">Trésorerie</h2>
           <p className="text-muted-foreground text-sm">
-            {mixedCurrencies ? "Soldes affichés par devise ; total multidevise non calculé." : <>Solde total: <AmountDisplay value={stats.totalBalance} currency={currencyBalances[0]?.currency ?? "EUR"} /></>}
+            Soldes affichés par devise ; total multidevise non calculé.
           </p>
         </div>
         <div className="flex items-center gap-4">
-          {!mixedCurrencies && <div className="flex items-center gap-2">
-            {stats.lastMonthNet >= 0 ? (
-              <TrendingUp className="h-5 w-5 text-emerald-500" />
-            ) : (
-              <TrendingDown className="h-5 w-5 text-red-500" />
-            )}
-            <span className={`font-medium ${stats.lastMonthNet >= 0 ? "text-emerald-500" : "text-red-500"}`}>
-              {formatCurrency(stats.lastMonthNet, currencyBalances[0]?.currency ?? "EUR")} ce mois
-            </span>
-          </div>}
-          {!mixedCurrencies && <Badge variant="outline">Runway: {stats.runway} mois</Badge>}
           {lastSynced && (
             <div className="flex items-center gap-1 text-xs text-muted-foreground">
               <RefreshCw className="h-3 w-3" />
@@ -556,22 +525,47 @@ export function AccountingTreasuryView() {
 
       {/* Currency balance cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {currencyBalances.filter((balance) => balance.balance !== 0).map((balance) => (
-          <CurrencyBalanceCard key={balance.currency} balance={balance} showPercentage={!mixedCurrencies} />
+        {currencyBalances.map((balance) => (
+          <CurrencyBalanceCard key={balance.currency} balance={balance} />
         ))}
       </div>
 
       {/* Revolut Sync Panel */}
       <RevolutSyncPanel />
 
-      {/* Charts row */}
-      {!mixedCurrencies && <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <CurrencyDistributionChart balances={currencyBalances} />
-        <CashFlowChart data={cashFlowData} />
-      </div>}
+      {selectedAccount && <>
+        <div className="flex items-center gap-3">
+          <label htmlFor="treasury-account">Analyse par compte</label>
+          <select id="treasury-account" value={selectedAccount.revolut_account_id}
+            onChange={(event) => setSelectedAccountId(event.target.value)}
+            className="rounded-md border bg-background px-3 py-2 text-sm">
+            {fiatAccounts.map((account) => (
+              <option key={account.revolut_account_id} value={account.revolut_account_id}>
+                {account.name} ({account.currency})
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <CurrencyDistributionChart currency={selectedAccount.currency} balances={fiatAccounts
+            .filter((account) => account.currency === selectedAccount.currency)
+            .map((account) => ({ name: account.name, balance: Number(account.balance) }))} />
+          <CashFlowChart data={cashFlowData} currency={selectedAccount.currency} />
+        </div>
+        <TreasuryTrendChart data={trendData} currency={selectedAccount.currency} />
+      </>}
 
-      {/* Trend chart */}
-      {!mixedCurrencies && <TreasuryTrendChart data={trendData} />}
+      {otherAccounts.length > 0 && <Card className="bg-card/50 border-border/50">
+        <CardHeader>
+          <CardTitle className="text-base">Crypto et autres actifs Revolut</CardTitle>
+          <CardDescription>Non inclus dans les soldes par devise ; valorisation en euros non affichée ici.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {otherAccounts.map((account) => <p key={account.revolut_account_id}>
+            {account.currency} : {Number(account.balance).toLocaleString("fr-FR", { maximumFractionDigits: 8 })}
+          </p>)}
+        </CardContent>
+      </Card>}
     </div>
   );
 }
