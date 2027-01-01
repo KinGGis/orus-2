@@ -219,9 +219,36 @@ export function ActionButton({
   const [values, setValues] = useState<Record<string, string>>({});
   const mutation = useDcaMutation<Row>();
   const { toast } = useToast();
+  const bankCreation = ["record_charge", "record_payment", "record_internal_flow"].includes(action);
+  const transactions = useOrusRevolutTransactions(undefined, open && bankCreation);
+  const transactionId = text(fixed.transactionId || values.transactionId);
+  const transaction = transactions.data?.find((item) => item.id === transactionId);
+  const referenceRate = useDcaQuery<{ rate: string | null; rateDate: string | null; source: string | null }>(
+    "get_bank_reference_rate",
+    { transactionId },
+    open && bankCreation && !!transactionId,
+  );
+  const bankDate = transaction?.completed_at?.slice(0, 10) ?? "";
+  const effectiveValues = bankCreation ? {
+    ...values,
+    ...(action === "record_charge" ? {
+      label: transaction?.merchant_name || transaction?.description || transaction?.revolut_transaction_id || "",
+    } : {}),
+    amount: transaction ? String(Math.abs(Number(transaction.amount))) : "",
+    currency: transaction?.currency ?? "",
+    period: bankDate.slice(0, 7),
+    chargeDate: bankDate,
+    valueDate: bankDate,
+    flowDate: bankDate,
+    fxRate: values.fxRate ?? referenceRate.data?.rate ?? "",
+  } : values;
+  const bankFields = new Set(["amount", "currency", "period", "chargeDate", "valueDate", "flowDate"]);
+  if (action === "record_charge") bankFields.add("label");
 
   const openDialog = () => {
-    setValues(Object.fromEntries(fields.map((f) => [f.name, toInput(initial[f.name], f.type)])));
+    const initialValues = Object.fromEntries(fields.map((f) => [f.name, toInput(initial[f.name], f.type)]));
+    if (bankCreation && !initialValues.fxRate) delete initialValues.fxRate;
+    setValues(initialValues);
     setOpen(true);
   };
 
@@ -229,7 +256,7 @@ export function ActionButton({
     if (confirm && !window.confirm(confirm)) return;
     const args: DcaArgs = { ...fixed };
     for (const field of fields) {
-      const raw = values[field.name]?.trim() ?? "";
+      const raw = effectiveValues[field.name]?.trim() ?? "";
       if (raw === "") continue;
       const value =
         field.type === "number"
@@ -266,7 +293,15 @@ export function ActionButton({
     );
   }
 
-  const set = (name: string) => (v: string) => setValues((prev) => ({ ...prev, [name]: v }));
+  const set = (name: string) => (v: string) => setValues((prev) => {
+    if (name === "transactionId" && v !== prev.transactionId) {
+      const next: Record<string, string> = { ...prev, transactionId: v };
+      delete next.fxRate;
+      delete next.amountGbp;
+      return next;
+    }
+    return { ...prev, [name]: v };
+  });
 
   return (
     <>
@@ -286,8 +321,14 @@ export function ActionButton({
                   {field.label}
                   {field.required && " *"}
                 </Label>
-                {field.type === "select" || field.type === "checkbox" ? (
-                  <Select value={values[field.name] ?? ""} onValueChange={set(field.name)}>
+                {bankCreation && bankFields.has(field.name) ? (
+                  <Input
+                    type={field.type === "date" || field.type === "month" ? field.type : "text"}
+                    value={effectiveValues[field.name] ?? ""}
+                    readOnly
+                  />
+                ) : field.type === "select" || field.type === "checkbox" ? (
+                  <Select value={effectiveValues[field.name] ?? ""} onValueChange={set(field.name)}>
                     <SelectTrigger>
                       <SelectValue placeholder="—" />
                     </SelectTrigger>
@@ -302,23 +343,32 @@ export function ActionButton({
                     </SelectContent>
                   </Select>
                 ) : field.type === "shareholder" ? (
-                  <ShareholderSelect value={values[field.name] ?? ""} onChange={set(field.name)} />
+                  <ShareholderSelect value={effectiveValues[field.name] ?? ""} onChange={set(field.name)} />
                 ) : field.type === "transaction" ? (
-                  <TransactionSelect value={values[field.name] ?? ""} onChange={set(field.name)} direction={field.direction} />
+                  <TransactionSelect value={effectiveValues[field.name] ?? ""} onChange={set(field.name)} direction={field.direction} />
                 ) : field.type === "charge" ? (
-                  <ChargeSelect value={values[field.name] ?? ""} onChange={set(field.name)} />
+                  <ChargeSelect value={effectiveValues[field.name] ?? ""} onChange={set(field.name)} />
                 ) : field.type === "textarea" ? (
                   <Textarea
-                    value={values[field.name] ?? ""}
+                    value={effectiveValues[field.name] ?? ""}
                     onChange={(e) => set(field.name)(e.target.value)}
                   />
                 ) : (
                   <Input
                     type={field.type === "number" ? "text" : (field.type ?? "text")}
                     inputMode={field.type === "number" ? "decimal" : undefined}
-                    value={values[field.name] ?? ""}
+                    value={effectiveValues[field.name] ?? ""}
                     onChange={(e) => set(field.name)(e.target.value)}
                   />
+                )}
+                {bankCreation && field.name === "fxRate" && transactionId && (
+                  <span className="text-muted-foreground text-xs">
+                    {referenceRate.isLoading ? "Recherche du taux journalier…" :
+                      referenceRate.error ? "Taux indisponible : saisissez-le manuellement." :
+                        referenceRate.data?.rateDate
+                          ? `Taux de référence journalier du ${referenceRate.data.rateDate}, pas le taux d'exécution.`
+                          : "Aucun taux récent disponible : saisissez-le manuellement."}
+                  </span>
                 )}
               </div>
             ))}
@@ -329,7 +379,8 @@ export function ActionButton({
             </Button>
             <Button
               disabled={
-                mutation.isPending || fields.some((f) => f.required && !values[f.name]?.trim())
+                mutation.isPending || (bankCreation && (!transaction || !bankDate || referenceRate.isLoading)) ||
+                fields.some((f) => f.required && !effectiveValues[f.name]?.trim())
               }
               onClick={submit}
             >

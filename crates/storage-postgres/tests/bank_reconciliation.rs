@@ -10,8 +10,14 @@ fn creates_and_matches_bank_entries_atomically() {
     assert!(url.ends_with("/orus_reconcile_integration"), "disposable database required");
     let mut conn = PgConnection::establish(&url).unwrap();
     conn.batch_execute(include_str!("bank_reconciliation_setup.sql")).unwrap();
+    conn.batch_execute(
+        "CREATE TABLE cash_positions (id serial PRIMARY KEY, revolut_account_id text);
+         CREATE TABLE wf_assets (id uuid PRIMARY KEY, kind text, instrument_symbol text, quote_ccy text);
+         CREATE TABLE wf_quotes (asset_id uuid, day date, timestamp timestamptz, close numeric, source text);"
+    ).unwrap();
     conn.batch_execute(include_str!("../migrations/00000000000017_revolut_transaction_legs/up.sql")).unwrap();
     conn.batch_execute(include_str!("../migrations/00000000000018_bank_reconciliation/up.sql")).unwrap();
+    conn.batch_execute(include_str!("../migrations/00000000000019_cash_position_account_unique/up.sql")).unwrap();
     conn.batch_execute(
         "INSERT INTO revolut_transactions (id, revolut_transaction_id, revolut_leg_id, revolut_account_id,
              type, state, amount, currency, completed_at)
@@ -24,6 +30,20 @@ fn creates_and_matches_bank_entries_atomically() {
                 ('00000000-0000-0000-0000-000000000009', 'replacement', 'a', 'bank', 'transfer', 'completed', -100, 'GBP', '2026-01-01')"
     ).unwrap();
     let repo = DcaRepository::new(create_pool(&url).unwrap());
+    conn.batch_execute(
+        "INSERT INTO wf_assets VALUES ('00000000-0000-0000-0000-000000000010', 'FX', 'GBP', 'EUR');
+         INSERT INTO wf_quotes VALUES ('00000000-0000-0000-0000-000000000010', '2026-01-16',
+                                       '2026-01-16T00:00:00Z', 1.25, 'test');"
+    ).unwrap();
+    let rate = repo.get_bank_reference_rate(&json!({
+        "transactionId":"00000000-0000-0000-0000-000000000005"
+    })).unwrap();
+    assert_eq!(rate["rate"], "0.80000000000000000000");
+    assert_eq!(rate["rateDate"], "2026-01-16");
+    let rate_gbp = repo.get_bank_reference_rate(&json!({
+        "transactionId":"00000000-0000-0000-0000-000000000001"
+    })).unwrap();
+    assert_eq!(rate_gbp["rate"], "1");
     let charge = repo.record_charge(&json!({
         "transactionId":"00000000-0000-0000-0000-000000000001",
         "label":"Expense", "amount":60, "allocation":"reinvoiced"

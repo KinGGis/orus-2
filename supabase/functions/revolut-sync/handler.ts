@@ -265,24 +265,32 @@ export async function handleSync(req: Request): Promise<Response> {
 
     // Mettre à jour les positions cash
     console.log('Updating cash positions...');
+    const valuationWarnings: Array<{ accountName: string; currency: string; reason: string }> = [];
     for (const account of accounts) {
-      const { data: exchangeRate, error: rateError } = await supabase
-        .from('exchange_rates')
-        .select('rate')
-        .eq('base_currency', 'EUR')
-        .eq('target_currency', account.currency)
-        .order('date', { ascending: false })
-        .limit(1)
-        .single();
-
-      const rate = account.currency === 'EUR' || account.balance === 0
-        ? 1
-        : Number(exchangeRate?.rate);
-      if ((account.currency !== 'EUR' && account.balance !== 0 && rateError)
-          || !Number.isFinite(rate) || rate <= 0) {
-        throw new Error(`Taux de change indisponible pour ${account.currency}`);
+      let rate = 1;
+      if (account.currency !== 'EUR' && account.balance !== 0) {
+        const { data, error } = await supabase.rpc('orus_reference_rate', {
+          p_from: account.currency,
+          p_to: 'EUR',
+          p_date: new Date().toISOString().slice(0, 10),
+        });
+        if (error || !Array.isArray(data)) {
+          throw new Error(`Impossible de vérifier le taux de change pour ${account.currency}`);
+        }
+        if (data.length === 0) {
+          valuationWarnings.push({
+            accountName: account.name || account.currency,
+            currency: account.currency,
+            reason: 'valuation_unavailable',
+          });
+          continue;
+        }
+        rate = Number(data[0].rate);
+        if (!Number.isFinite(rate) || rate <= 0) {
+          throw new Error(`Taux de change invalide pour ${account.currency}`);
+        }
       }
-      const valueEur = account.balance / rate;
+      const valueEur = account.balance * rate;
 
       const { error } = await supabase
         .from('cash_positions')
@@ -330,7 +338,7 @@ export async function handleSync(req: Request): Promise<Response> {
         success: true,
         accounts_synced: accountsSynced,
         transactions_synced: transactionsSynced,
-        balance_warnings: balanceWarnings,
+        balance_warnings: [...balanceWarnings, ...valuationWarnings],
         message: 'Revolut data synchronized successfully',
       }),
       {

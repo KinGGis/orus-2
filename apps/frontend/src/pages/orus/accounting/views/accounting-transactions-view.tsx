@@ -40,7 +40,7 @@ interface BankAllocation {
   can_reverse: boolean;
 }
 
-const sourceFields = new Set(["transactionId", "currency", "valueDate", "chargeDate", "flowDate", "period"]);
+const sourceFields = new Set(["transactionId"]);
 
 const TYPE_LABELS: Record<string, string> = {
   card_payment: "Paiement carte",

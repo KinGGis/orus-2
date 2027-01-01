@@ -121,6 +121,13 @@ That limitation disappears only once the web backend uses the PostgreSQL storage
 
 ## Revolut transaction legs
 
+Migration `00000000000019_cash_position_account_unique` must be applied by
+Render before deploying the corresponding `revolut-sync` function. It adds
+the account upsert constraint and the daily reference-rate lookup. Rates use
+the latest available quote on or before the transaction date, at most seven
+days old; they are not intraday execution rates. Accounts without a recent
+EUR valuation are reported as warnings rather than assigned a guessed value.
+
 Deploy the updated `revolut-sync` Supabase Edge Function **before** starting
 Render with migration `00000000000017_revolut_transaction_legs`. Do not run
 a synchronization between those deployments: the new function requires the

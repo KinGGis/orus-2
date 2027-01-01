@@ -1182,6 +1182,28 @@ impl DcaRepository {
 
     // ----- Payments -------------------------------------------------------------
 
+    pub fn get_bank_reference_rate(&self, args: &Value) -> Result<Value> {
+        let id = required_str(args, "transactionId")?;
+        let mut conn = self.conn()?;
+        fetch_required(
+            &mut conn,
+            "SELECT jsonb_build_object(
+                'currency', t.currency,
+                'transactionDate', (t.completed_at AT TIME ZONE 'UTC')::date,
+                'rate', CASE WHEN upper(t.currency) = 'GBP' THEN '1' ELSE r.rate::text END,
+                'rateDate', CASE WHEN upper(t.currency) = 'GBP'
+                    THEN (t.completed_at AT TIME ZONE 'UTC')::date ELSE r.rate_date END,
+                'source', r.source) AS result
+             FROM public.revolut_transactions t
+             LEFT JOIN LATERAL public.orus_reference_rate(
+                 t.currency, 'GBP', (t.completed_at AT TIME ZONE 'UTC')::date) r ON true
+             WHERE t.id::text = $1->>'id' AND t.state = 'completed'
+               AND t.revolut_leg_id IS NOT NULL AND t.completed_at IS NOT NULL",
+            &json!({ "id": id }),
+            "A completed and identified bank transaction is required",
+        )
+    }
+
     fn cutoff_day(conn: &mut PgConnection) -> Result<u32> {
         let params: ProgramParams =
             fetch_as::<Option<ProgramParams>>(conn, PROGRAM_PARAMS_SQL, &json!({}))?

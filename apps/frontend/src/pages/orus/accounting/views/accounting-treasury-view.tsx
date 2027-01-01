@@ -84,6 +84,7 @@ const CHART_COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#e
 // =====================================================
 
 const formatCurrency = (value: number, currency = "EUR"): string => {
+  if (!/^[A-Za-z]{3}$/.test(currency)) return `${value.toLocaleString("fr-FR")} ${currency}`;
   return new Intl.NumberFormat("fr-FR", {
     style: "currency",
     currency,
@@ -105,8 +106,8 @@ const formatCompactCurrency = (value: number): string => {
 // COMPONENTS
 // =====================================================
 
-function CurrencyBalanceCard({ balance }: { balance: CurrencyBalance }) {
-  const config = CURRENCY_CONFIG[balance.currency] || CURRENCY_CONFIG.EUR;
+function CurrencyBalanceCard({ balance, showPercentage }: { balance: CurrencyBalance; showPercentage: boolean }) {
+  const config = CURRENCY_CONFIG[balance.currency] || { icon: <Coins className="h-5 w-5" />, color: "#6b7280", label: balance.currency };
   
   return (
     <Card className="bg-card/50 border-border/50 hover:shadow-md transition-shadow">
@@ -126,9 +127,7 @@ function CurrencyBalanceCard({ balance }: { balance: CurrencyBalance }) {
               </p>
             </div>
           </div>
-          <Badge variant="outline" className="text-xs">
-            {balance.percentageOfTotal.toFixed(1)}%
-          </Badge>
+          {showPercentage && <Badge variant="outline" className="text-xs">{balance.percentageOfTotal.toFixed(1)}%</Badge>}
         </div>
       </CardContent>
     </Card>
@@ -381,13 +380,7 @@ export function AccountingTreasuryView() {
   // Calculate currency balances from Revolut accounts
   const currencyBalances = useMemo<CurrencyBalance[]>(() => {
     if (!revolutAccounts?.length) {
-      // Fallback demo data if no accounts connected
-      return [
-        { currency: "EUR", balance: 37761.34, percentageOfTotal: 70.2, icon: <Euro />, color: "#3b82f6" },
-        { currency: "GBP", balance: 12585.03, percentageOfTotal: 23.4, icon: <Coins />, color: "#8b5cf6" },
-        { currency: "USD", balance: 2931.56, percentageOfTotal: 5.4, icon: <DollarSign />, color: "#10b981" },
-        { currency: "XOF", balance: 500.00, percentageOfTotal: 1.0, icon: <Coins />, color: "#f59e0b" },
-      ];
+      return [];
     }
 
     // Group by currency and sum balances
@@ -402,7 +395,7 @@ export function AccountingTreasuryView() {
     return Object.entries(balancesByCurrency)
       .map(([currency, balance]) => ({
         currency,
-        balance: Math.abs(balance),
+        balance,
         percentageOfTotal: total > 0 ? (Math.abs(balance) / total) * 100 : 0,
         icon: CURRENCY_CONFIG[currency]?.icon || <Coins />,
         color: CURRENCY_CONFIG[currency]?.color || "#6b7280",
@@ -413,15 +406,7 @@ export function AccountingTreasuryView() {
   // Calculate cash flow data from transactions
   const cashFlowData = useMemo<CashFlowData[]>(() => {
     if (!transactions?.length) {
-      // Demo data
-      return [
-        { month: "Oct", inflows: 45000, outflows: 32000, net: 13000 },
-        { month: "Nov", inflows: 52000, outflows: 48000, net: 4000 },
-        { month: "Déc", inflows: 38000, outflows: 35000, net: 3000 },
-        { month: "Jan", inflows: 61000, outflows: 42000, net: 19000 },
-        { month: "Fév", inflows: 48000, outflows: 51000, net: -3000 },
-        { month: "Mar", inflows: 55000, outflows: 45000, net: 10000 },
-      ];
+      return [];
     }
 
     // Group transactions by month
@@ -463,15 +448,7 @@ export function AccountingTreasuryView() {
   // Calculate trend data from transactions
   const trendData = useMemo<TrendData[]>(() => {
     if (!transactions?.length) {
-      // Demo data
-      return [
-        { month: "Oct", balance: 40000 },
-        { month: "Nov", balance: 44000 },
-        { month: "Déc", balance: 47000 },
-        { month: "Jan", balance: 51000 },
-        { month: "Fév", balance: 49000 },
-        { month: "Mar", balance: 53000 },
-      ];
+      return [];
     }
 
     // Calculate cumulative balance by month
@@ -516,6 +493,10 @@ export function AccountingTreasuryView() {
       runway: avgMonthlyOutflows > 0 ? Math.round(totalBalance / avgMonthlyOutflows) : 999,
     };
   }, [currencyBalances, cashFlowData]);
+  const mixedCurrencies = new Set([
+    ...(revolutAccounts ?? []).filter((account) => Number(account.balance) !== 0).map((account) => account.currency),
+    ...(transactions ?? []).filter((transaction) => Number(transaction.amount) !== 0).map((transaction) => transaction.currency),
+  ]).size > 1;
 
   // Get last sync time
   const lastSynced = useMemo(() => {
@@ -549,21 +530,21 @@ export function AccountingTreasuryView() {
         <div>
           <h2 className="text-xl font-bold">Trésorerie</h2>
           <p className="text-muted-foreground text-sm">
-            Solde total: <AmountDisplay value={stats.totalBalance} currency="EUR" />
+            {mixedCurrencies ? "Soldes affichés par devise ; total multidevise non calculé." : <>Solde total: <AmountDisplay value={stats.totalBalance} currency={currencyBalances[0]?.currency ?? "EUR"} /></>}
           </p>
         </div>
         <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2">
+          {!mixedCurrencies && <div className="flex items-center gap-2">
             {stats.lastMonthNet >= 0 ? (
               <TrendingUp className="h-5 w-5 text-emerald-500" />
             ) : (
               <TrendingDown className="h-5 w-5 text-red-500" />
             )}
             <span className={`font-medium ${stats.lastMonthNet >= 0 ? "text-emerald-500" : "text-red-500"}`}>
-              {formatCurrency(stats.lastMonthNet)} ce mois
+              {formatCurrency(stats.lastMonthNet, currencyBalances[0]?.currency ?? "EUR")} ce mois
             </span>
-          </div>
-          <Badge variant="outline">Runway: {stats.runway} mois</Badge>
+          </div>}
+          {!mixedCurrencies && <Badge variant="outline">Runway: {stats.runway} mois</Badge>}
           {lastSynced && (
             <div className="flex items-center gap-1 text-xs text-muted-foreground">
               <RefreshCw className="h-3 w-3" />
@@ -575,8 +556,8 @@ export function AccountingTreasuryView() {
 
       {/* Currency balance cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {currencyBalances.slice(0, 3).map((balance) => (
-          <CurrencyBalanceCard key={balance.currency} balance={balance} />
+        {currencyBalances.filter((balance) => balance.balance !== 0).map((balance) => (
+          <CurrencyBalanceCard key={balance.currency} balance={balance} showPercentage={!mixedCurrencies} />
         ))}
       </div>
 
@@ -584,13 +565,13 @@ export function AccountingTreasuryView() {
       <RevolutSyncPanel />
 
       {/* Charts row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {!mixedCurrencies && <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <CurrencyDistributionChart balances={currencyBalances} />
         <CashFlowChart data={cashFlowData} />
-      </div>
+      </div>}
 
       {/* Trend chart */}
-      <TreasuryTrendChart data={trendData} />
+      {!mixedCurrencies && <TreasuryTrendChart data={trendData} />}
     </div>
   );
 }
