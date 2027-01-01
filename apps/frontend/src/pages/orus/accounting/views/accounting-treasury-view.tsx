@@ -33,6 +33,7 @@ import { Wallet, TrendingUp, TrendingDown, DollarSign, Euro, Coins, RefreshCw, C
 import { format } from "date-fns";
 import { fr } from "date-fns/locale";
 import { toast } from "sonner";
+import { formatBalanceWarnings } from "@/features/orus-integration/revolut-sync";
 
 import { 
   useOrusRevolutAccounts, 
@@ -289,9 +290,15 @@ function RevolutSyncPanel() {
     toast.info("Synchronisation en cours...");
     syncData.mutate(undefined, {
       onSuccess: (data) => {
-        toast.success("Synchronisation réussie", {
-          description: `${data.accounts_synced} comptes et ${data.transactions_synced} transactions synchronisés`,
-        });
+        if (data.balance_warnings.length > 0) {
+          toast.warning("Soldes Revolut à vérifier", {
+            description: formatBalanceWarnings(data.balance_warnings),
+          });
+        } else {
+          toast.success("Synchronisation réussie", {
+            description: `${data.accounts_synced} comptes et ${data.transactions_synced} transactions synchronisés`,
+          });
+        }
       },
       onError: (error) => {
         toast.error("Erreur de synchronisation", {

@@ -615,9 +615,13 @@ impl DcaRepository {
             let file = load_file(&mut conn, args)?;
             let payment: Value = fetch_required(
                 &mut conn,
-                "SELECT jsonb_build_object('userId', user_id, 'status', status, 'valueDate', value_date,
-                        'amount', received_amount, 'currency', currency) AS result
-                 FROM dca_contributions WHERE id::text = $1->>'id'",
+                "SELECT jsonb_build_object('userId', k.user_id, 'status', k.status, 'valueDate', k.value_date,
+                        'amount', k.received_amount, 'currency', k.currency,
+                        'bankReconciled', k.received_amount > 0 AND k.received_amount =
+                            (SELECT COALESCE(sum(e.amount), 0) FROM bank_reconciliation_events e
+                             WHERE e.payment_id = k.id AND e.reverses_id IS NULL
+                               AND NOT EXISTS (SELECT 1 FROM bank_reconciliation_events r WHERE r.reverses_id = e.id))) AS result
+                 FROM dca_contributions k WHERE k.id::text = $1->>'id'",
                 &json!({ "id": payment_id }),
                 &format!("No payment {payment_id}"),
             )?;
@@ -625,6 +629,9 @@ impl DcaRepository {
                 return Err(invalid(
                     "Only a received payment (cashed or unmatched) can be reconciled",
                 ));
+            }
+            if payment["bankReconciled"] != true {
+                return Err(invalid("Match the payment to its bank transaction first"));
             }
             if payment["userId"]
                 .as_str()
@@ -826,8 +833,12 @@ impl DcaRepository {
                     'openSignatures', (SELECT count(*) FROM onboarding_ceo_requests
                         WHERE file_id::text = $1->>'fileId' AND request_type = 'CONTRE_SIGNATURE'
                           AND status IN ('EN_ATTENTE', 'EN_COURS')),
-                    'cashed', EXISTS (SELECT 1 FROM dca_contributions
-                        WHERE user_id::text = $1->>'userId' AND status = 'cashed')) AS result",
+                    'cashed', EXISTS (SELECT 1 FROM dca_contributions k
+                        WHERE k.user_id::text = $1->>'userId' AND k.status = 'cashed'
+                          AND k.received_amount > 0 AND k.received_amount =
+                            (SELECT COALESCE(sum(e.amount), 0) FROM bank_reconciliation_events e
+                             WHERE e.payment_id = k.id AND e.reverses_id IS NULL
+                               AND NOT EXISTS (SELECT 1 FROM bank_reconciliation_events r WHERE r.reverses_id = e.id)))) AS result",
                 &json!({ "fileId": file.id, "userId": file.user_id }),
                 "The file could not be checked",
             )?;

@@ -3,6 +3,7 @@
  */
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { orusSupabase } from "./supabase-client";
+import { syncRevolut } from "./revolut-sync";
 import type {
   OrusPosition,
   OrusInstrument,
@@ -336,19 +337,32 @@ export function useOrusRevolutTransactions(accountId?: string) {
   return useQuery({
     queryKey: ["orus", "revolut_transactions", accountId],
     queryFn: async () => {
-      let query = orusSupabase
-        .from("revolut_transactions")
-        .select("*")
-        .order("completed_at", { ascending: false })
-        .limit(500);
+      const transactions: OrusRevolutTransaction[] = [];
+      let total: number | null = null;
+      while (total === null || transactions.length < total) {
+        let query = orusSupabase
+          .from("revolut_transactions")
+          .select("*", { count: "exact" })
+          .order("completed_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(transactions.length, transactions.length + 999);
 
-      if (accountId) {
-        query = query.eq("revolut_account_id", accountId);
+        if (accountId) query = query.eq("revolut_account_id", accountId);
+        const { data, error, count } = await query;
+        if (error) throw error;
+        if (count === null || (total !== null && count !== total)) {
+          throw new Error("La liste des transactions a changé pendant le chargement. Réessayez.");
+        }
+        total = count;
+        if (data.length === 0 && transactions.length < total) {
+          throw new Error("La liste des transactions est incomplète. Réessayez.");
+        }
+        transactions.push(...(data as OrusRevolutTransaction[]));
       }
-
-      const { data, error } = await query;
-      if (error) throw error;
-      return data as OrusRevolutTransaction[];
+      if (new Set(transactions.map((t) => t.id)).size !== transactions.length) {
+        throw new Error("La liste des transactions a changé pendant le chargement. Réessayez.");
+      }
+      return transactions;
     },
   });
 }
@@ -497,13 +511,8 @@ export function useRevolutSync() {
   const queryClient = useQueryClient();
 
   const syncData = useMutation({
-    mutationFn: async () => {
-      const { data, error } = await orusSupabase.functions.invoke("revolut-sync");
-
-      if (error) throw error;
-      return data as { accounts_synced: number; transactions_synced: number };
-    },
-    onSuccess: () => {
+    mutationFn: syncRevolut,
+    onSettled: () => {
       // Invalidate all Revolut-related queries
       queryClient.invalidateQueries({ queryKey: ["orus", "revolut_accounts"] });
       queryClient.invalidateQueries({ queryKey: ["orus", "revolut_transactions"] });

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use chrono::{NaiveDate, Utc};
 use diesel::prelude::*;
 use diesel::sql_types::{Jsonb, Nullable};
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -211,8 +211,89 @@ fn to_gbp(
     }
 }
 
+fn round_bank_gbp(amount: Decimal) -> Decimal {
+    amount.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+}
+
 fn actor(args: &Value, default_actor: &str) -> String {
     str_arg(args, "actor").unwrap_or(default_actor).to_string()
+}
+
+struct BankSource {
+    id: String,
+    currency: String,
+    date: NaiveDate,
+}
+
+fn bank_source(conn: &mut PgConnection, args: &Value) -> Result<BankSource> {
+    let id = required_str(args, "transactionId")?;
+    let row = fetch_required(
+        conn,
+        "SELECT jsonb_build_object('id', id, 'currency', currency,
+             'date', (completed_at AT TIME ZONE 'UTC')::date) AS result
+         FROM public.revolut_transactions
+         WHERE id::text = $1->>'id' AND state = 'completed' AND revolut_leg_id IS NOT NULL
+         FOR UPDATE",
+        &json!({ "id": id }),
+        "A completed and identified bank transaction is required",
+    )?;
+    let currency = row["currency"]
+        .as_str()
+        .ok_or_else(|| invalid("The bank transaction has no currency"))?
+        .to_ascii_uppercase();
+    let date = row["date"]
+        .as_str()
+        .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+        .ok_or_else(|| invalid("The bank transaction has no completion date"))?;
+    if currency_arg(args, "currency")?.is_some_and(|provided| provided != currency) {
+        return Err(invalid("The currency must match the bank transaction"));
+    }
+    Ok(BankSource { id: id.into(), currency, date })
+}
+
+fn allocate_bank_source(
+    conn: &mut PgConnection,
+    bank: &BankSource,
+    kind: &str,
+    target_id: &str,
+    amount: Decimal,
+    args: &Value,
+    actor: &str,
+) -> Result<()> {
+    if amount <= Decimal::ZERO {
+        return Err(invalid("amount must be positive"));
+    }
+    let rate = dec_arg(args, "fxRate")?;
+    let explicit = dec_arg(args, "amountGbp")?;
+    if rate.is_some_and(|value| value <= Decimal::ZERO)
+        || explicit.is_some_and(|value| value <= Decimal::ZERO)
+    {
+        return Err(invalid("The GBP amount and exchange rate must be positive"));
+    }
+    if bank.currency == "GBP" && explicit.is_some_and(|value| value != amount) {
+        return Err(invalid("The GBP amount must equal the transaction allocation"));
+    }
+    if bank.currency == "GBP" && rate.is_some_and(|value| value != Decimal::ONE) {
+        return Err(invalid("The GBP exchange rate must equal one"));
+    }
+    let gbp = round_bank_gbp(to_gbp(amount, &bank.currency, explicit, rate)
+        .ok_or_else(|| invalid("Give amountGbp or fxRate for a non-GBP transaction"))?);
+    execute(
+        conn,
+        "INSERT INTO public.bank_reconciliation_events
+            (transaction_id, kind, charge_id, flow_id, payment_id, amount, amount_gbp, fx_rate, actor)
+         VALUES (($1->>'transactionId')::uuid, $1->>'kind',
+            CASE WHEN $1->>'kind' LIKE 'charge_%' THEN ($1->>'targetId')::uuid END,
+            CASE WHEN $1->>'kind' = 'internal_flow' THEN ($1->>'targetId')::uuid END,
+            CASE WHEN $1->>'kind' = 'dca_payment' THEN ($1->>'targetId')::uuid END,
+            ($1->>'amount')::numeric, ($1->>'amountGbp')::numeric, ($1->>'fxRate')::numeric, $1->>'actor')",
+        &json!({
+            "transactionId": bank.id, "kind": kind, "targetId": target_id,
+            "amount": amount.to_string(), "amountGbp": gbp.to_string(),
+            "fxRate": opt_text(rate), "actor": actor,
+        }),
+    )?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -404,9 +485,10 @@ const FUND_ASSETS_SQL: &str = "WITH params AS (
                              AND COALESCE(t.completed_at, t.created_at) < (p.d + 1)
                            ORDER BY 2 DESC LIMIT 1) l ON true),
     recv AS (
-        SELECT count(*) AS n, COALESCE(sum(ch.receivable_gbp), 0) AS total
+        SELECT count(*) FILTER (WHERE public.bank_receivable_value(ch.id, p.d) > 0) AS n,
+               COALESCE(sum(public.bank_receivable_value(ch.id, p.d)), 0) AS total
         FROM dca_charges ch, params p
-        WHERE ch.receivable_status = 'open' AND COALESCE(ch.opened_period, ch.period) <= p.d)
+        WHERE ch.receivable_status = 'open' AND COALESCE(ch.charge_date, ch.opened_period, ch.period) <= p.d)
     SELECT jsonb_build_object(
         'asOf', p.d,
         'current', p.cur,
@@ -656,7 +738,11 @@ impl DcaRepository {
                        k.price_period AS \"pricePeriod\", k.share_value_used AS price, k.fractions AS units,
                        k.status, k.bank_reference AS \"bankReference\",
                        k.receiving_account AS \"receivingAccount\", k.revolut_transaction_id AS \"externalId\",
-                       k.notes, k.created_at AS \"createdAt\", n.status AS \"closingStatus\"
+                       k.notes, k.created_at AS \"createdAt\", n.status AS \"closingStatus\",
+                       (SELECT COALESCE(sum(e.amount), 0) FROM public.bank_reconciliation_events e
+                        WHERE e.payment_id = k.id AND e.reverses_id IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM public.bank_reconciliation_events r WHERE r.reverses_id = e.id))
+                          AS \"bankAllocated\"
                 FROM dca_contributions k
                 LEFT JOIN profiles p ON p.id = k.user_id
                 LEFT JOIN shareholder_compliance_info c ON c.user_id = k.user_id
@@ -750,10 +836,25 @@ impl DcaRepository {
 
     pub fn list_charges(&self, args: &Value) -> Result<Value> {
         let mut conn = self.conn()?;
-        let sql = "SELECT COALESCE(jsonb_agg(to_jsonb(ch) ORDER BY ch.period DESC, ch.created_at), '[]') AS result
+        let sql = "SELECT COALESCE(jsonb_agg(to_jsonb(ch) || jsonb_build_object(
+                'remaining_gbp', public.bank_receivable_value(ch.id, CURRENT_DATE),
+                'bank_allocated', (SELECT COALESCE(sum(e.amount), 0)
+                    FROM public.bank_reconciliation_events e
+                    WHERE e.charge_id = ch.id AND e.kind = 'charge_debit' AND e.reverses_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM public.bank_reconciliation_events r WHERE r.reverses_id = e.id)),
+                'resolution', (SELECT d.resolution FROM public.bank_receivable_resolutions d
+                    WHERE d.charge_id = ch.id AND d.reverses_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM public.bank_receivable_resolutions r WHERE r.reverses_id = d.id)
+                    ORDER BY d.created_at DESC LIMIT 1),
+                'resolution_id', (SELECT d.id FROM public.bank_receivable_resolutions d
+                    WHERE d.charge_id = ch.id AND d.reverses_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM public.bank_receivable_resolutions r WHERE r.reverses_id = d.id)
+                    ORDER BY d.created_at DESC LIMIT 1))
+                ORDER BY ch.period DESC, ch.created_at), '[]') AS result
             FROM dca_charges ch
             WHERE (($1->>'period') IS NULL OR ch.period = ($1->>'period')::date)
-              AND (NOT COALESCE(($1->>'openReceivablesOnly')::boolean, false) OR ch.receivable_status = 'open')";
+              AND (NOT COALESCE(($1->>'openReceivablesOnly')::boolean, false)
+                   OR public.bank_receivable_value(ch.id, CURRENT_DATE) > 0)";
         let params = json!({
             "period": period_arg(args, "period")?,
             "openReceivablesOnly": args.get("openReceivablesOnly").and_then(Value::as_bool),
@@ -763,7 +864,11 @@ impl DcaRepository {
 
     pub fn list_internal_flows(&self, args: &Value) -> Result<Value> {
         let mut conn = self.conn()?;
-        let sql = "SELECT COALESCE(jsonb_agg(to_jsonb(f) ORDER BY f.period DESC, f.created_at), '[]') AS result
+        let sql = "SELECT COALESCE(jsonb_agg(to_jsonb(f) || jsonb_build_object(
+                'bank_allocated', (SELECT COALESCE(sum(e.amount), 0)
+                    FROM public.bank_reconciliation_events e WHERE e.flow_id = f.id AND e.reverses_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM public.bank_reconciliation_events r WHERE r.reverses_id = e.id)))
+                ORDER BY f.period DESC, f.created_at), '[]') AS result
             FROM dca_internal_flows f WHERE ($1->>'period') IS NULL OR f.period = ($1->>'period')::date";
         Ok(fetch(
             &mut conn,
@@ -800,8 +905,11 @@ impl DcaRepository {
                     FROM dca_nav_monthly WHERE status <> 'draft' OR share_value IS NOT NULL),
                 'openReceivables', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', id, 'label', label,
                         'openedPeriod', COALESCE(opened_period, period),
-                        'hasDecision', COALESCE(trim(decision), '') <> '')), '[]')
-                    FROM dca_charges WHERE receivable_status = 'open'),
+                        'hasDecision', COALESCE(trim(decision), '') <> '' OR EXISTS
+                            (SELECT 1 FROM bank_receivable_resolutions d
+                             WHERE d.charge_id = dca_charges.id AND d.reverses_id IS NULL
+                               AND NOT EXISTS (SELECT 1 FROM bank_receivable_resolutions r WHERE r.reverses_id = d.id)))), '[]')
+                    FROM dca_charges WHERE public.bank_receivable_value(id, ($1->>'today')::date) > 0),
                 'flows', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', id,
                         'amountGbp', COALESCE(amount_gbp, 0)::text, 'feesGbp', fees_gbp::text,
                         'hasJustification', COALESCE(trim(justification), '') <> '')), '[]')
@@ -1083,35 +1191,38 @@ impl DcaRepository {
 
     /// Records a payment. With a value date it is assigned to its closing and
     /// cut-off group (BR-09); without a subscriber a cashed payment is unmatched.
-    pub fn record_payment(&self, args: &Value) -> Result<Value> {
+    pub fn record_payment(&self, args: &Value, actor: &str) -> Result<Value> {
+        if str_arg(args, "externalId").is_some() {
+            return Err(invalid("Use transactionId to identify the bank transaction leg"));
+        }
         let amount = required_dec(args, "amount")?;
         if amount <= Decimal::ZERO {
             return Err(invalid("amount must be positive"));
         }
-        let currency = currency_arg(args, "currency")?.unwrap_or_else(|| "GBP".to_string());
-        let value_date = date_arg(args, "valueDate")?;
         let user_id = str_arg(args, "userId");
         let mut status = enum_arg(args, "status", &PAYMENT_STATUSES)?
-            .unwrap_or(if value_date.is_some() {
-                "cashed"
-            } else {
-                "expected"
-            })
+            .unwrap_or("cashed")
             .to_string();
+        if !matches!(status.as_str(), "cashed" | "unmatched") {
+            return Err(invalid("A new payment must represent a received bank transaction"));
+        }
         if status == "cashed" && user_id.is_none() {
             status = "unmatched".to_string();
         }
         if status == "unmatched" && user_id.is_some() {
             status = "cashed".to_string();
         }
-        if matches!(status.as_str(), "cashed" | "unmatched") && value_date.is_none() {
-            return Err(invalid("A cashed payment needs its valueDate"));
-        }
         let fx_rate = dec_arg(args, "fxRate")?;
-        let amount_gbp = to_gbp(amount, &currency, dec_arg(args, "amountGbp")?, fx_rate);
 
         let mut conn = self.conn()?;
         transaction(&mut conn, |conn| {
+            let bank = bank_source(conn, args)?;
+            if date_arg(args, "valueDate")?.is_some_and(|date| date != bank.date) {
+                return Err(invalid("valueDate must match the bank transaction date"));
+            }
+            let value_date = Some(bank.date);
+            let amount_gbp = to_gbp(amount, &bank.currency, dec_arg(args, "amountGbp")?, fx_rate)
+                .map(round_bank_gbp);
             if let Some(user_id) = user_id {
                 load_shareholder(conn, user_id)?;
             }
@@ -1127,10 +1238,13 @@ impl DcaRepository {
                 None => (period_arg(args, "period")?, None, None),
             };
             let period = period.ok_or_else(|| invalid("An expected payment needs its period"))?;
+            if period_arg(args, "period")?.is_some_and(|requested| requested != period) {
+                return Err(invalid("The payment period must match the bank date and cut-off"));
+            }
             if matches!(status.as_str(), "cashed" | "unmatched") {
                 ensure_open_closing(conn, period)?;
             }
-            fetch_required(
+            let payment = fetch_required(
                 conn,
                 "INSERT INTO dca_contributions (user_id, period, expected_amount, received_amount, currency,
                      value_date, fx_rate, amount_gbp, cutoff_group, price_period, status, bank_reference,
@@ -1150,7 +1264,7 @@ impl DcaRepository {
                     "expectedAmount": opt_text(dec_arg(args, "expectedAmount")?.or(
                         (status == "expected").then_some(amount))),
                     "amount": amount.to_string(),
-                    "currency": currency,
+                    "currency": bank.currency,
                     "valueDate": value_date,
                     "fxRate": opt_text(fx_rate),
                     "amountGbp": opt_text(amount_gbp),
@@ -1159,11 +1273,14 @@ impl DcaRepository {
                     "status": status,
                     "bankReference": str_arg(args, "bankReference"),
                     "receivingAccount": str_arg(args, "receivingAccount"),
-                    "externalId": str_arg(args, "externalId"),
+                    "externalId": Value::Null,
                     "notes": str_arg(args, "notes"),
                 }),
                 "The payment could not be recorded",
-            )
+            )?;
+            let id = payment["id"].as_str().ok_or_else(|| invalid("Missing payment id"))?;
+            allocate_bank_source(conn, &bank, "dca_payment", id, amount, args, actor)?;
+            Ok(payment)
         })
     }
 
@@ -1308,30 +1425,148 @@ impl DcaRepository {
 
     // ----- Charges and internal flows ---------------------------------------------
 
+    pub fn list_bank_allocations(&self) -> Result<Value> {
+        let mut conn = self.conn()?;
+        Ok(fetch(&mut conn,
+            "SELECT COALESCE(jsonb_agg(to_jsonb(e) || jsonb_build_object(
+                'active', e.reverses_id IS NULL AND NOT EXISTS
+                    (SELECT 1 FROM public.bank_reconciliation_events r WHERE r.reverses_id = e.id),
+                'can_reverse', CASE
+                    WHEN e.kind = 'charge_reimbursement' THEN true
+                    WHEN e.charge_id IS NOT NULL THEN NOT (SELECT bank_link_required FROM dca_charges WHERE id = e.charge_id)
+                    WHEN e.flow_id IS NOT NULL THEN NOT (SELECT bank_link_required FROM dca_internal_flows WHERE id = e.flow_id)
+                    ELSE NOT (SELECT bank_link_required FROM dca_contributions WHERE id = e.payment_id)
+                END)
+                ORDER BY e.created_at DESC, e.id), '[]') AS result
+             FROM public.bank_reconciliation_events e",
+            &json!({}))?.unwrap_or(json!([])))
+    }
+
+    pub fn match_bank_entry(&self, args: &Value, actor: &str) -> Result<Value> {
+        let kind = enum_arg(args, "kind", &["charge_debit", "charge_reimbursement", "internal_flow", "dca_payment"])?
+            .ok_or_else(|| invalid("Missing kind"))?;
+        let target = required_str(args, "targetId")?;
+        let amount = required_dec(args, "amount")?;
+        let mut conn = self.conn()?;
+        transaction(&mut conn, |conn| {
+            let bank = bank_source(conn, args)?;
+            allocate_bank_source(conn, &bank, kind, target, amount, args, actor)?;
+            Ok(json!({ "matched": true }))
+        })
+    }
+
+    pub fn reverse_bank_entry(&self, args: &Value, actor: &str) -> Result<Value> {
+        let id = required_str(args, "eventId")?;
+        let reason = required_str(args, "reason")?;
+        let mut conn = self.conn()?;
+        fetch_required(&mut conn,
+            "INSERT INTO public.bank_reconciliation_events
+                (transaction_id, kind, charge_id, flow_id, payment_id, amount, amount_gbp, fx_rate,
+                 reverses_id, reason, actor)
+             SELECT transaction_id, kind, charge_id, flow_id, payment_id, amount, amount_gbp, fx_rate,
+                    id, $1->>'reason', $1->>'actor'
+             FROM public.bank_reconciliation_events WHERE id::text = $1->>'id'
+             RETURNING to_jsonb(bank_reconciliation_events.*) AS result",
+            &json!({ "id": id, "reason": reason, "actor": actor }),
+            "The allocation could not be reversed")
+    }
+
+    pub fn replace_bank_entry(&self, args: &Value, actor: &str) -> Result<Value> {
+        let id = required_str(args, "eventId")?;
+        let reason = required_str(args, "reason")?;
+        let mut conn = self.conn()?;
+        transaction(&mut conn, |conn| {
+            let bank = bank_source(conn, args)?;
+            let params = json!({
+                "id": id, "transactionId": bank.id, "reason": reason, "actor": actor,
+            });
+            fetch_required(conn,
+                "INSERT INTO public.bank_reconciliation_events
+                    (transaction_id, kind, charge_id, flow_id, payment_id, amount, amount_gbp, fx_rate,
+                     reverses_id, reason, actor)
+                 SELECT transaction_id, kind, charge_id, flow_id, payment_id, amount, amount_gbp, fx_rate,
+                        id, $1->>'reason', $1->>'actor'
+                 FROM public.bank_reconciliation_events
+                 WHERE id::text = $1->>'id' AND reverses_id IS NULL
+                 RETURNING to_jsonb(bank_reconciliation_events.*) AS result",
+                &params, "The allocation could not be reversed")?;
+            fetch_required(conn,
+                "INSERT INTO public.bank_reconciliation_events
+                    (transaction_id, kind, charge_id, flow_id, payment_id, amount, amount_gbp, fx_rate,
+                     replaces_id, actor)
+                 SELECT ($1->>'transactionId')::uuid, kind, charge_id, flow_id, payment_id, amount,
+                        amount_gbp, fx_rate, id, $1->>'actor'
+                 FROM public.bank_reconciliation_events WHERE id::text = $1->>'id'
+                 RETURNING to_jsonb(bank_reconciliation_events.*) AS result",
+                &params, "The replacement could not be recorded")
+        })
+    }
+
+    pub fn resolve_charge_receivable(&self, args: &Value, actor: &str) -> Result<Value> {
+        let id = required_str(args, "chargeId")?;
+        let resolution = enum_arg(args, "resolution", &["retained", "waived"])?
+            .ok_or_else(|| invalid("Missing resolution"))?;
+        let reason = required_str(args, "reason")?;
+        let mut conn = self.conn()?;
+        fetch_required(
+            &mut conn,
+            "INSERT INTO public.bank_receivable_resolutions (charge_id, resolution, effective_date, amount_gbp, reason, actor)
+             SELECT id, $1->>'resolution', CURRENT_DATE, public.bank_receivable_value(id, CURRENT_DATE),
+                    $1->>'reason', $1->>'actor'
+             FROM public.dca_charges WHERE id::text = $1->>'id'
+             RETURNING to_jsonb(bank_receivable_resolutions.*) AS result",
+            &json!({ "id": id, "resolution": resolution, "reason": reason, "actor": actor }),
+            "The receivable could not be resolved",
+        )
+    }
+
+    pub fn reverse_charge_resolution(&self, args: &Value, actor: &str) -> Result<Value> {
+        let id = required_str(args, "resolutionId")?;
+        let reason = required_str(args, "reason")?;
+        let mut conn = self.conn()?;
+        fetch_required(&mut conn,
+            "INSERT INTO public.bank_receivable_resolutions
+                (charge_id, resolution, effective_date, amount_gbp, reverses_id, reason, actor)
+             SELECT charge_id, resolution, CURRENT_DATE, amount_gbp, id, $1->>'reason', $1->>'actor'
+             FROM public.bank_receivable_resolutions WHERE id::text = $1->>'id'
+             RETURNING to_jsonb(bank_receivable_resolutions.*) AS result",
+            &json!({ "id": id, "reason": reason, "actor": actor }),
+            "The receivable decision could not be reversed")
+    }
+
     pub fn record_charge(&self, args: &Value, default_actor: &str) -> Result<Value> {
-        let period = required_period(args, "period")?;
         let label = required_str(args, "label")?;
         let amount = required_dec(args, "amount")?;
-        let currency = currency_arg(args, "currency")?.unwrap_or_else(|| "GBP".to_string());
         let allocation = enum_arg(args, "allocation", &["fund", "reinvoiced"])?.unwrap_or("fund");
-        let amount_gbp = to_gbp(
-            amount,
-            &currency,
-            dec_arg(args, "amountGbp")?,
-            dec_arg(args, "fxRate")?,
-        );
-        let receivable_status = enum_arg(args, "receivableStatus", &RECEIVABLE_STATUSES)?
-            .unwrap_or(if allocation == "reinvoiced" {
-                "open"
-            } else {
-                "not_applicable"
-            });
-        let receivable_gbp = dec_arg(args, "receivableGbp")?.or_else(|| {
-            (receivable_status == "open")
-                .then_some(amount_gbp)
-                .flatten()
-        });
         let mut conn = self.conn()?;
+        transaction(&mut conn, |conn| {
+        let bank = bank_source(conn, args)?;
+        let period = first_of_month(bank.date);
+        if period_arg(args, "period")?.is_some_and(|p| p != period)
+            || date_arg(args, "chargeDate")?.is_some_and(|date| date != bank.date) {
+            return Err(invalid("The charge date and period must match the bank transaction"));
+        }
+        let amount_gbp = to_gbp(amount, &bank.currency, dec_arg(args, "amountGbp")?, dec_arg(args, "fxRate")?)
+            .map(round_bank_gbp)
+            .ok_or_else(|| invalid("Give amountGbp or fxRate for a non-GBP transaction"))?;
+        let receivable_status = if allocation == "reinvoiced" { "open" } else { "not_applicable" };
+        if enum_arg(args, "receivableStatus", &RECEIVABLE_STATUSES)?
+            .is_some_and(|status| status != receivable_status)
+        {
+            return Err(invalid("The receivable status must match the charge allocation"));
+        }
+        let receivable_gbp = if allocation == "reinvoiced" {
+            let value = dec_arg(args, "receivableGbp")?.unwrap_or(amount_gbp);
+            if value <= Decimal::ZERO || value > amount_gbp || value != round_bank_gbp(value) {
+                return Err(invalid("receivableGbp must be positive, in whole pence, and no greater than the charge"));
+            }
+            Some(value)
+        } else {
+            if dec_arg(args, "receivableGbp")?.is_some() {
+                return Err(invalid("A fund charge cannot have a receivable"));
+            }
+            None
+        };
         let sql = "INSERT INTO dca_charges (period, charge_date, label, category, amount, currency, amount_gbp,
                 allocation, counterparty, related_party, receivable_status, receivable_gbp, opened_period,
                 decision, notes, created_by)
@@ -1344,12 +1579,12 @@ impl DcaRepository {
             RETURNING to_jsonb(dca_charges.*) AS result";
         let params = json!({
             "period": period,
-            "chargeDate": date_arg(args, "chargeDate")?,
+            "chargeDate": bank.date,
             "label": label,
             "category": str_arg(args, "category"),
             "amount": amount.to_string(),
-            "currency": currency,
-            "amountGbp": opt_text(amount_gbp),
+            "currency": bank.currency,
+            "amountGbp": opt_text(Some(amount_gbp)),
             "allocation": allocation,
             "counterparty": str_arg(args, "counterparty"),
             "relatedParty": args.get("relatedParty").and_then(Value::as_bool),
@@ -1357,9 +1592,13 @@ impl DcaRepository {
             "receivableGbp": opt_text(receivable_gbp),
             "decision": str_arg(args, "decision"),
             "notes": str_arg(args, "notes"),
-            "actor": actor(args, default_actor),
+            "actor": default_actor,
         });
-        fetch_required(&mut conn, sql, &params, "The charge could not be recorded")
+        let charge = fetch_required(conn, sql, &params, "The charge could not be recorded")?;
+        let id = charge["id"].as_str().ok_or_else(|| invalid("Missing charge id"))?;
+        allocate_bank_source(conn, &bank, "charge_debit", id, amount, args, default_actor)?;
+        Ok(charge)
+        })
     }
 
     pub fn update_charge(&self, args: &Value) -> Result<Value> {
@@ -1397,16 +1636,24 @@ impl DcaRepository {
     /// Records a transfer between fund accounts (BR-19). Returns AL-07 when its cost
     /// exceeds the threshold without justification.
     pub fn record_internal_flow(&self, args: &Value, default_actor: &str) -> Result<Value> {
-        let period = required_period(args, "period")?;
         let from = required_str(args, "fromPocket")?;
         let to = required_str(args, "toPocket")?;
         if from == to {
             return Err(invalid("fromPocket and toPocket must differ"));
         }
         let amount = required_dec(args, "amount")?;
-        let currency = currency_arg(args, "currency")?.unwrap_or_else(|| "GBP".to_string());
         let fx_rate = dec_arg(args, "fxRate")?;
-        let amount_gbp = to_gbp(amount, &currency, dec_arg(args, "amountGbp")?, fx_rate);
+        let mut conn = self.conn()?;
+        transaction(&mut conn, |conn| {
+        let bank = bank_source(conn, args)?;
+        let currency = bank.currency.clone();
+        let period = first_of_month(bank.date);
+        if period_arg(args, "period")?.is_some_and(|p| p != period)
+            || date_arg(args, "flowDate")?.is_some_and(|date| date != bank.date) {
+            return Err(invalid("The flow date and period must match the bank transaction"));
+        }
+        let amount_gbp = to_gbp(amount, &currency, dec_arg(args, "amountGbp")?, fx_rate)
+            .map(round_bank_gbp);
         let fees = dec_arg(args, "fees")?.unwrap_or_default();
         let fees_currency = currency_arg(args, "feesCurrency")?.unwrap_or_else(|| currency.clone());
         let fees_gbp = to_gbp(
@@ -1422,7 +1669,6 @@ impl DcaRepository {
         })
         .or_else(|| fees.is_zero().then_some(Decimal::ZERO))
         .ok_or_else(|| invalid("Give feesGbp or feesFxRate to convert the fees"))?;
-        let mut conn = self.conn()?;
         let sql = "INSERT INTO dca_internal_flows (period, flow_date, from_pocket, to_pocket, amount, currency, fx_rate,
                 amount_gbp, fees, fees_currency, fees_gbp, justification, notes, created_by)
             VALUES (($1->>'period')::date, ($1->>'flowDate')::date, $1->>'fromPocket', $1->>'toPocket',
@@ -1432,7 +1678,7 @@ impl DcaRepository {
             RETURNING to_jsonb(dca_internal_flows.*) AS result";
         let params = json!({
             "period": period,
-            "flowDate": date_arg(args, "flowDate")?,
+            "flowDate": bank.date,
             "fromPocket": from,
             "toPocket": to,
             "amount": amount.to_string(),
@@ -1444,11 +1690,13 @@ impl DcaRepository {
             "feesGbp": fees_gbp.to_string(),
             "justification": str_arg(args, "justification"),
             "notes": str_arg(args, "notes"),
-            "actor": actor(args, default_actor),
+            "actor": default_actor,
         });
-        let flow = fetch_required(&mut conn, sql, &params, "The flow could not be recorded")?;
+        let flow = fetch_required(conn, sql, &params, "The flow could not be recorded")?;
+        let id = flow["id"].as_str().ok_or_else(|| invalid("Missing flow id"))?;
+        allocate_bank_source(conn, &bank, "internal_flow", id, amount, args, default_actor)?;
         let threshold: Option<String> = fetch_as(
-            &mut conn,
+            conn,
             "SELECT to_jsonb(transfer_cost_threshold_pct::text) AS result FROM dca_program ORDER BY created_at LIMIT 1",
             &json!({}),
         )?;
@@ -1461,6 +1709,7 @@ impl DcaRepository {
         let warning = (over_threshold && str_arg(args, "justification").is_none())
             .then_some("AL-07: transfer cost above the threshold, record a justification with update_internal_flow");
         Ok(json!({ "flow": flow, "warning": warning }))
+        })
     }
 
     pub fn update_internal_flow(&self, args: &Value) -> Result<Value> {
@@ -1681,11 +1930,17 @@ impl DcaRepository {
             let aged: Vec<String> = fetch_as(
                 conn,
                 "SELECT COALESCE(jsonb_agg(label), '[]') AS result FROM dca_charges
-                 WHERE receivable_status = 'open' AND COALESCE(trim(decision), '') = ''
+                 WHERE public.bank_receivable_value(id, ($1->>'closingDate')::date) > 0
+                   AND COALESCE(trim(decision), '') = ''
+                   AND NOT EXISTS (SELECT 1 FROM bank_receivable_resolutions d
+                       WHERE d.charge_id = dca_charges.id AND d.reverses_id IS NULL
+                         AND d.effective_date <= ($1->>'closingDate')::date
+                         AND NOT EXISTS (SELECT 1 FROM bank_receivable_resolutions r
+                                         WHERE r.reverses_id = d.id AND r.effective_date <= ($1->>'closingDate')::date))
                    AND (date_part('year', age(($1->>'period')::date, COALESCE(opened_period, period))) * 12
                         + date_part('month', age(($1->>'period')::date, COALESCE(opened_period, period))))
                        >= ($1->>'threshold')::int",
-                &json!({ "period": period, "threshold": alert_params.receivable_threshold_closings }),
+                &json!({ "period": period, "closingDate": month_end(period), "threshold": alert_params.receivable_threshold_closings }),
             )?;
             if !aged.is_empty() {
                 return Err(invalid(format!(

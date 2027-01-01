@@ -66,24 +66,25 @@ const SUPPORT_STATUSES: [&str; 3] = ["open", "answered", "closed"];
 pub fn actions() -> Vec<DcaAction> {
     let period = || string(PERIOD);
     let payment_fields = json!({
+        "transactionId": string("Completed Revolut transaction row UUID"),
         "userId": string("Shareholder id (omit for an unidentified payment)"),
         "amount": number("Amount received, in the payment currency"),
-        "currency": string("GBP, EUR or USD (default GBP)"),
-        "valueDate": string("Value date YYYY-MM-DD; drives the cut-off (day <= cut-off: same month, else next month)"),
+        "currency": string("Must match the selected bank transaction currency"),
+        "valueDate": string("Must match the bank transaction date; determines the cut-off"),
         "fxRate": number("Rate to GBP (GBP per unit) when not GBP"),
         "amountGbp": number("GBP value, if already known"),
         "status": choice(&PAYMENT_STATUSES),
-        "period": string("Override of the closing month the payment belongs to"),
+        "period": string("If supplied, must match the closing month determined from the bank date and cut-off"),
         "expectedAmount": number("Expected amount"),
         "bankReference": string("Bank reference"),
         "receivingAccount": string("Receiving account"),
-        "externalId": string("Bank transaction id"),
         "notes": string("Notes")
     });
     let charge_fields = json!({
+        "transactionId": string("Completed Revolut transaction row UUID"),
         "label": string("Label of the charge"),
         "amount": number("Amount in its currency"),
-        "currency": string("Currency (default GBP)"),
+        "currency": string("Must match the selected bank transaction currency"),
         "fxRate": number("Rate to GBP"),
         "amountGbp": number("GBP value, if known"),
         "allocation": choice(&["fund", "reinvoiced"]),
@@ -155,6 +156,12 @@ pub fn actions() -> Vec<DcaAction> {
                 json!({ "period": period(), "openReceivablesOnly": json!({ "type": "boolean" }) }),
                 &[],
             ),
+        },
+        DcaAction {
+            name: "list_bank_allocations",
+            description: "Lists bank allocation and reversal events.",
+            write: false,
+            schema: object(json!({}), &[]),
         },
         DcaAction {
             name: "list_internal_flows",
@@ -257,7 +264,10 @@ pub fn actions() -> Vec<DcaAction> {
             name: "record_payment",
             description: "Records a received subscription payment. Without userId it is kept as 'unmatched' until attributed.",
             write: true,
-            schema: object(payment_fields.clone(), &["amount", "valueDate"]),
+            schema: object(
+                merge(payment_fields.clone(), json!({ "status": choice(&["cashed", "unmatched"]) })),
+                &["amount", "transactionId"],
+            ),
         },
         DcaAction {
             name: "update_payment",
@@ -266,10 +276,61 @@ pub fn actions() -> Vec<DcaAction> {
             schema: object(merge(json!({ "paymentId": string("Payment id") }), payment_fields), &["paymentId"]),
         },
         DcaAction {
+            name: "match_bank_entry",
+            description: "Matches an existing historical entry or charge reimbursement to a completed bank transaction leg.",
+            write: true,
+            schema: object(json!({
+                "transactionId": string("Bank transaction row UUID"),
+                "kind": choice(&["charge_debit", "charge_reimbursement", "internal_flow", "dca_payment"]),
+                "targetId": string("Charge, internal flow or payment UUID"),
+                "amount": number("Amount in the transaction currency"),
+                "amountGbp": number("GBP amount, required for other currencies without fxRate"),
+                "fxRate": number("GBP per transaction currency unit")
+            }), &["transactionId", "kind", "targetId", "amount"]),
+        },
+        DcaAction {
+            name: "reverse_bank_entry",
+            description: "Reverses an allocation, preserving the original and the reason.",
+            write: true,
+            schema: object(json!({
+                "eventId": string("Allocation event UUID"),
+                "reason": string("Reason for correction")
+            }), &["eventId", "reason"]),
+        },
+        DcaAction {
+            name: "replace_bank_entry",
+            description: "Atomically replaces an allocation with another bank transaction of the same date and currency, keeping a dated audit trail.",
+            write: true,
+            schema: object(json!({
+                "eventId": string("Allocation to correct"),
+                "transactionId": string("Replacement bank transaction row UUID"),
+                "reason": string("Reason for the correction")
+            }), &["eventId", "transactionId", "reason"]),
+        },
+        DcaAction {
+            name: "resolve_charge_receivable",
+            description: "Closes a remaining receivable with a dated decision to retain it as an asset or waive it.",
+            write: true,
+            schema: object(json!({
+                "chargeId": string("Charge UUID"),
+                "resolution": choice(&["retained", "waived"]),
+                "reason": string("Reason for the decision")
+            }), &["chargeId", "resolution", "reason"]),
+        },
+        DcaAction {
+            name: "reverse_charge_resolution",
+            description: "Reverses a receivable decision with an audit reason.",
+            write: true,
+            schema: object(json!({
+                "resolutionId": string("Resolution UUID"),
+                "reason": string("Reason for correction")
+            }), &["resolutionId", "reason"]),
+        },
+        DcaAction {
             name: "record_charge",
             description: "Records a programme charge (borne by the fund or reinvoiced).",
             write: true,
-            schema: object(merge(json!({ "period": period() }), charge_fields.clone()), &["period", "label", "amount"]),
+            schema: object(merge(json!({ "period": period() }), charge_fields.clone()), &["transactionId", "label", "amount"]),
         },
         DcaAction {
             name: "update_charge",
@@ -283,6 +344,7 @@ pub fn actions() -> Vec<DcaAction> {
             write: true,
             schema: object(
                 json!({
+                    "transactionId": string("Completed Revolut transaction row UUID"),
                     "period": period(),
                     "fromPocket": string("Source account (e.g. Revolut, Interactive Brokers)"),
                     "toPocket": string("Destination account"),
@@ -298,7 +360,7 @@ pub fn actions() -> Vec<DcaAction> {
                     "justification": string("Why the transfer was made"),
                     "notes": string("Notes")
                 }),
-                &["period", "fromPocket", "toPocket", "amount"],
+                &["transactionId", "fromPocket", "toPocket", "amount"],
             ),
         },
         DcaAction {
@@ -934,14 +996,20 @@ fn dispatch(
         "get_closing" => repo.get_closing(args),
         "get_register" => repo.get_register(args),
         "list_charges" => repo.list_charges(args),
+        "list_bank_allocations" => repo.list_bank_allocations(),
         "list_internal_flows" => repo.list_internal_flows(args),
         "get_fund_assets" => repo.get_fund_assets(args),
         "get_alerts" => repo.get_alerts(),
         "list_distributions" => repo.list_distributions(args),
         "update_program" => repo.update_program(args),
         "upsert_subscriber" => repo.upsert_subscriber(args),
-        "record_payment" => repo.record_payment(args),
+        "record_payment" => repo.record_payment(args, actor),
         "update_payment" => repo.update_payment(args, actor),
+        "match_bank_entry" => repo.match_bank_entry(args, actor),
+        "reverse_bank_entry" => repo.reverse_bank_entry(args, actor),
+        "replace_bank_entry" => repo.replace_bank_entry(args, actor),
+        "resolve_charge_receivable" => repo.resolve_charge_receivable(args, actor),
+        "reverse_charge_resolution" => repo.reverse_charge_resolution(args, actor),
         "record_charge" => repo.record_charge(args, actor),
         "update_charge" => repo.update_charge(args),
         "record_internal_flow" => repo.record_internal_flow(args, actor),

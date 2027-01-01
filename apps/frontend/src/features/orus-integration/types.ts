@@ -218,6 +218,7 @@ export interface OrusRevolutAccount {
 export interface OrusRevolutTransaction {
   id: string;
   revolut_transaction_id: string;
+  revolut_leg_id: string | null;
   revolut_account_id: string;
   type: string;
   state: string;
