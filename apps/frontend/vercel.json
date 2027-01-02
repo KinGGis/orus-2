@@ -23,6 +23,16 @@
     },
     {
       "source": "/api/:path*",
+      "has": [{ "type": "host", "value": "orus-2-rgisweb3-gmailcoms-projects.vercel.app" }],
+      "destination": "https://orus-2.onrender.com/api/:path*"
+    },
+    {
+      "source": "/docs/:path*",
+      "has": [{ "type": "host", "value": "orus-2-rgisweb3-gmailcoms-projects.vercel.app" }],
+      "destination": "https://orus-2.onrender.com/docs/:path*"
+    },
+    {
+      "source": "/api/:path*",
       "has": [
         { "type": "host", "value": "orus-2-git-main-rgisweb3-gmailcoms-projects.vercel.app" }
       ],
