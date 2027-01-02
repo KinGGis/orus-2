@@ -5,6 +5,7 @@ import { test } from "node:test";
 const hosts = [
   "orus.dualforcecapital.com",
   "orus-2.vercel.app",
+  "orus-2-rgisweb3-gmailcoms-projects.vercel.app",
   "orus-2-git-main-rgisweb3-gmailcoms-projects.vercel.app",
 ];
 
