@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { orusSupabase } from "@/features/orus-integration/supabase-client";
+import { consumePostLoginRedirect } from "./post-login-redirect";
 import {
   ApplicationShell,
   Icons,
@@ -46,9 +47,7 @@ export default function OrusAuthCallbackPage() {
         if (session) {
           console.log("[OrusAuth] Session established, redirecting to dashboard");
           // Successful authentication, redirect to dashboard or a pending OAuth consent
-          const returnTo = sessionStorage.getItem("orus.returnTo");
-          sessionStorage.removeItem("orus.returnTo");
-          navigate(returnTo ?? "/");
+          navigate(consumePostLoginRedirect());
         } else {
           // No session, might be email verification
           const type = searchParams.get("type");

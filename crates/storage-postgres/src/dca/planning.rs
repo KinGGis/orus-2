@@ -142,6 +142,41 @@ fn load_settlement(conn: &mut PgConnection, batch_id: &str) -> Result<Value> {
 impl DcaRepository {
     // ----- Permissions --------------------------------------------------------
 
+    /// Resolve permissions from the current database role, not the role cached in a session.
+    pub fn user_has_permission(&self, user_id: &str, resource: &str, action: &str) -> Result<bool> {
+        let mut conn = self.conn()?;
+        let allowed = fetch(
+            &mut conn,
+            "SELECT to_jsonb(EXISTS (
+                SELECT 1 FROM user_roles ur
+                WHERE ur.user_id::text = $1->>'user_id'
+                  AND (ur.role::text = 'superadmin'
+                    OR (ur.role::text IN ('admin', 'portfolio_manager', 'trader')
+                      AND EXISTS (
+                        SELECT 1 FROM role_permissions rp
+                        WHERE rp.role = ur.role AND rp.resource = $1->>'resource'
+                          AND rp.action = $1->>'action' AND rp.allowed
+                      )))
+            )) AS result",
+            &json!({ "user_id": user_id, "resource": resource, "action": action }),
+        )?;
+        Ok(allowed.and_then(|v| v.as_bool()).unwrap_or(false))
+    }
+
+    pub fn user_is_admin(&self, user_id: &str) -> Result<bool> {
+        let mut conn = self.conn()?;
+        let allowed = fetch(
+            &mut conn,
+            "SELECT to_jsonb(EXISTS (
+                SELECT 1 FROM user_roles
+                WHERE user_id::text = $1->>'user_id'
+                  AND role::text IN ('admin', 'superadmin')
+            )) AS result",
+            &json!({ "user_id": user_id }),
+        )?;
+        Ok(allowed.and_then(|v| v.as_bool()).unwrap_or(false))
+    }
+
     /// The admin permission matrix (`role_permissions`); a missing row denies.
     pub fn has_permission(&self, role: &str, resource: &str, action: &str) -> Result<bool> {
         let mut conn = self.conn()?;

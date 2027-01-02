@@ -10,6 +10,8 @@ interface ValueHistoryToolbarProps {
   onSave: () => void;
   onCancel: () => void;
   isLiability?: boolean;
+  canEdit?: boolean;
+  canDelete?: boolean;
 }
 
 export function ValueHistoryToolbar({
@@ -22,18 +24,20 @@ export function ValueHistoryToolbar({
   onSave,
   onCancel,
   isLiability = false,
+  canEdit = true,
+  canDelete = true,
 }: ValueHistoryToolbarProps) {
   const valueLabel = isLiability ? "Balance" : "Value";
 
   return (
     <div className="flex items-center justify-between">
       <div className="flex items-center gap-2">
-        <Button variant="default" size="sm" onClick={onAddRow}>
+        {canEdit && <Button variant="default" size="sm" onClick={onAddRow}>
           <Icons.Plus className="mr-2 h-4 w-4" />
           Add {valueLabel}
-        </Button>
+        </Button>}
 
-        {selectedRowCount > 0 && (
+        {selectedRowCount > 0 && canDelete && (
           <Button variant="outline" size="sm" onClick={onDeleteSelected}>
             <Icons.Trash className="mr-2 h-4 w-4" />
             Delete ({selectedRowCount})

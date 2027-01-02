@@ -6,6 +6,10 @@ import * as React from "react";
 
 type CarouselApi = UseEmblaCarouselType[1];
 
+export function shouldHandleSwipe(target: EventTarget | null): boolean {
+  return !(target instanceof Element && target.closest("table, [role='grid']"));
+}
+
 export interface SwipableViewItem {
   name: string;
   content: React.ReactNode;
@@ -47,6 +51,7 @@ export function SwipableView({
     skipSnaps: false,
     dragFree: false,
     startIndex: initialIndex, // OPTIMIZATION: Start at correct slide instantly
+    watchDrag: (_api, event) => shouldHandleSwipe(event.target),
   });
 
   const [selectedIndex, setSelectedIndex] = React.useState(initialIndex);
@@ -153,7 +158,7 @@ export function SwipableView({
       {/* Swipable Content */}
       <div ref={emblaRef} className="h-full grow overflow-hidden">
         <div
-          className="flex h-full touch-pan-y"
+          className="flex h-full"
           style={{
             overflowX: "visible",
           }}
@@ -164,7 +169,7 @@ export function SwipableView({
                  SCROLL ARCHITECTURE:
                  1. We use a nested div for scrolling.
                  2. This ensures the Header stays fixed while content scrolls.
-                 3. touch-pan-y allows vertical scrolling while horizontal swipes trigger the carousel.
+                 3. Embla handles horizontal swipes outside tables.
                */}
               <div className="h-full w-full overflow-y-auto overflow-x-hidden">
                 {shouldRender(index) ? (

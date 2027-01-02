@@ -60,8 +60,8 @@ export function AlternativeHoldingsListMobile({
                   <AssetKindIcon kind={holding.kind} size={20} />
                 </div>
                 <div className="flex-1 overflow-hidden">
-                  <p className="truncate font-semibold">{holding.name}</p>
-                  <p className="text-muted-foreground truncate text-sm">{kindDisplay}</p>
+                  <p className="break-words font-semibold">{holding.name}</p>
+                  <p className="text-muted-foreground break-words text-sm">{kindDisplay}</p>
                 </div>
               </div>
               <div className="ml-2 text-right">

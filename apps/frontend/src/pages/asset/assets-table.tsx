@@ -42,6 +42,9 @@ interface AssetsTableProps {
   onRefetchQuotes: (asset: ParsedAsset) => void;
   isUpdatingQuotes?: boolean;
   isRefetchingQuotes?: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+  canSyncQuotes: boolean;
 }
 
 const PRICE_STALE_OPTIONS = [
@@ -65,6 +68,9 @@ export function AssetsTable({
   onRefetchQuotes,
   isUpdatingQuotes,
   isRefetchingQuotes,
+  canEdit,
+  canDelete,
+  canSyncQuotes,
 }: AssetsTableProps) {
   const { settings } = useSettingsContext();
   const baseCurrency = settings?.baseCurrency ?? "USD";
@@ -233,6 +239,7 @@ export function AssetsTable({
         minSize: 56,
         cell: ({ row }) => {
           const asset = row.original;
+          if (!canEdit && !canDelete && !canSyncQuotes) return null;
           return (
             <div className="flex justify-end">
               <DropdownMenu>
@@ -246,8 +253,9 @@ export function AssetsTable({
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => onEdit(asset)}>Edit</DropdownMenuItem>
-                  <DropdownMenuSeparator />
+                  {canEdit && <DropdownMenuItem onClick={() => onEdit(asset)}>Edit</DropdownMenuItem>}
+                  {canSyncQuotes && <>
+                  {canEdit && <DropdownMenuSeparator />}
                   <DropdownMenuItem
                     onClick={() => onUpdateQuotes(asset)}
                     disabled={isUpdatingQuotes}
@@ -260,13 +268,16 @@ export function AssetsTable({
                   >
                     Refetch quotes
                   </DropdownMenuItem>
-                  <DropdownMenuSeparator />
+                  </>}
+                  {canDelete && <>
+                  {(canEdit || canSyncQuotes) && <DropdownMenuSeparator />}
                   <DropdownMenuItem
                     className="text-destructive focus:text-destructive"
                     onSelect={() => onDelete(asset)}
                   >
                     Delete
                   </DropdownMenuItem>
+                  </>}
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
@@ -283,6 +294,9 @@ export function AssetsTable({
       isRefetchingQuotes,
       isUpdatingQuotes,
       navigate,
+      canEdit,
+      canDelete,
+      canSyncQuotes,
     ],
   );
 

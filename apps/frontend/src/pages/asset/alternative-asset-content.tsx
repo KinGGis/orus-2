@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { usePermissions } from "@/features/orus-integration/admin-hooks";
 import { format } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@wealthfolio/ui/components/ui/card";
 import { Separator } from "@wealthfolio/ui/components/ui/separator";
@@ -57,6 +58,7 @@ export const AlternativeAssetContent: React.FC<AlternativeAssetContentProps> = (
   quoteHistory,
   activeTab,
 }) => {
+  const { canEdit, canDelete } = usePermissions();
   const { isBalanceHidden } = useBalancePrivacy();
 
   // Chart state
@@ -315,6 +317,8 @@ export const AlternativeAssetContent: React.FC<AlternativeAssetContentProps> = (
       data={quoteHistory}
       currency={holding.currency}
       isLiability={isLiability}
+      canEdit={canEdit("stocks")}
+      canDelete={canDelete("stocks")}
       onSaveQuote={(quote: Quote) => saveQuoteMutation.mutate(quote)}
       onDeleteQuote={(id: string) => deleteQuoteMutation.mutate(id)}
     />

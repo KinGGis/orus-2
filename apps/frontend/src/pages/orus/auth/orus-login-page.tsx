@@ -5,6 +5,7 @@
 import { useState, FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useOrusAuth } from "@/features/orus-integration/orus-auth-context";
+import { consumePostLoginRedirect } from "./post-login-redirect";
 import {
   ApplicationShell,
   Button,
@@ -58,9 +59,7 @@ export default function OrusLoginPage() {
         return;
       }
       // Redirect to dashboard on success, or back to a pending OAuth consent
-      const returnTo = sessionStorage.getItem("orus.returnTo");
-      sessionStorage.removeItem("orus.returnTo");
-      navigate(returnTo ?? "/administration");
+      navigate(consumePostLoginRedirect());
     } catch (err) {
       setError(
         err instanceof Error && err.message

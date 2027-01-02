@@ -175,9 +175,9 @@ export const HoldingsTableMobile = ({
                   <div className="flex flex-1 items-center gap-3 overflow-hidden">
                     <TickerAvatar symbol={avatarSymbol} className="h-10 w-10" />
                     <div className="flex-1 overflow-hidden">
-                      <p className="truncate font-semibold">{displaySymbol}</p>
+                      <p className="break-words font-semibold">{displaySymbol}</p>
                       {holding.instrument?.name && (
-                        <p className="text-muted-foreground truncate text-sm">
+                        <p className="text-muted-foreground break-words text-sm">
                           {holding.instrument.name}
                         </p>
                       )}

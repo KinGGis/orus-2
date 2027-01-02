@@ -41,6 +41,9 @@ interface AssetsTableMobileProps {
   onClassify?: (asset: ParsedAsset) => void;
   isUpdatingQuotes?: boolean;
   isRefetchingQuotes?: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+  canSyncQuotes: boolean;
 }
 
 export function AssetsTableMobile({
@@ -55,6 +58,9 @@ export function AssetsTableMobile({
   onClassify,
   isUpdatingQuotes,
   isRefetchingQuotes,
+  canEdit,
+  canDelete,
+  canSyncQuotes,
 }: AssetsTableMobileProps) {
   const { settings } = useSettingsContext();
   const baseCurrency = settings?.baseCurrency ?? "USD";
@@ -217,14 +223,14 @@ export function AssetsTableMobile({
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <p className="truncate font-semibold">
+                    <p className="break-words font-semibold">
                       {asset.displayCode ?? asset.name ?? "Unknown"}
                     </p>
                     <Badge variant="secondary" className="text-[10px] uppercase">
                       {asset.quoteCcy}
                     </Badge>
                   </div>
-                  <p className="text-muted-foreground truncate text-sm">{asset.name ?? "-"}</p>
+                  <p className="text-muted-foreground break-words text-sm">{asset.name ?? "-"}</p>
                 </div>
               </button>
 
@@ -260,7 +266,7 @@ export function AssetsTableMobile({
                   )}
                 </div>
 
-                <DropdownMenu>
+                {(canEdit || canDelete || canSyncQuotes) && <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
@@ -271,6 +277,7 @@ export function AssetsTableMobile({
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
+                    {canSyncQuotes && <>
                     <DropdownMenuItem
                       onClick={() => onUpdateQuotes(asset)}
                       disabled={isUpdatingQuotes}
@@ -283,19 +290,20 @@ export function AssetsTableMobile({
                     >
                       Refetch quotes
                     </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onClick={() => onClassify?.(asset)}>
+                    </>}
+                    {canEdit && canSyncQuotes && <DropdownMenuSeparator />}
+                    {canEdit && onClassify && <DropdownMenuItem onClick={() => onClassify(asset)}>
                       Classify
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => onEdit(asset)}>Edit</DropdownMenuItem>
-                    <DropdownMenuItem
+                    </DropdownMenuItem>}
+                    {canEdit && <DropdownMenuItem onClick={() => onEdit(asset)}>Edit</DropdownMenuItem>}
+                    {canDelete && <DropdownMenuItem
                       className="text-destructive focus:text-destructive"
                       onSelect={() => onDelete(asset)}
                     >
                       Delete
-                    </DropdownMenuItem>
+                    </DropdownMenuItem>}
                   </DropdownMenuContent>
-                </DropdownMenu>
+                </DropdownMenu>}
               </div>
             </div>
           </Card>

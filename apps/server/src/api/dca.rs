@@ -1316,6 +1316,19 @@ async fn authorize(state: &AppState, user: Option<&SessionUser>, write: bool) ->
         .user_id
         .as_ref()
         .map_or_else(|| UI_ACTOR.to_string(), |id| format!("user:{id}"));
+    if write {
+        let user_id = user.user_id.clone().ok_or_else(denied)?;
+        let repo = state.dca_repository.clone().ok_or_else(|| {
+            ApiError::NotImplemented("The DCA module requires the PostgreSQL storage".to_string())
+        })?;
+        let allowed = tokio::task::spawn_blocking(move || {
+            repo.user_has_permission(&user_id, PERMISSION_RESOURCE, permission)
+        })
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(ApiError::from)?;
+        return if allowed { Ok(actor) } else { Err(denied()) };
+    }
     if user.has_role(&["superadmin"]) {
         return Ok(actor);
     }
@@ -1357,15 +1370,21 @@ async fn post_action(
 ) -> ApiResult<Json<Value>> {
     let write = find_action(&name).ok_or(ApiError::NotFound)?.write;
     let actor = authorize(&state, user.as_deref(), write).await?;
-    if is_ceo_action(&name)
-        && state.orus_auth.is_some()
-        && !user
-            .as_deref()
-            .is_some_and(|u| u.has_role(&["admin", "superadmin"]))
-    {
-        return Err(ApiError::Forbidden(format!(
-            "{name} is an act of the CEO: it needs the admin or superadmin role"
-        )));
+    if is_ceo_action(&name) && state.orus_auth.is_some() {
+        let user_id = user.as_deref().and_then(|u| u.user_id.clone())
+            .ok_or_else(|| ApiError::Forbidden("An Orus identity is required".into()))?;
+        let repo = state.dca_repository.clone().ok_or_else(|| {
+            ApiError::NotImplemented("The DCA module requires the PostgreSQL storage".into())
+        })?;
+        let is_admin = tokio::task::spawn_blocking(move || repo.user_is_admin(&user_id))
+            .await
+            .map_err(|error| ApiError::Internal(error.to_string()))?
+            .map_err(ApiError::from)?;
+        if !is_admin {
+            return Err(ApiError::Forbidden(format!(
+                "{name} is an act of the CEO: it needs the admin or superadmin role"
+            )));
+        }
     }
     let args = if body.is_empty() {
         Value::Null

@@ -68,6 +68,8 @@ interface QuoteHistoryDataGridProps {
   onDeleteQuote: (quoteId: string) => void;
   /** Callback to change data source mode */
   onChangeDataSource?: (isManual: boolean) => void;
+  canEdit?: boolean;
+  canDelete?: boolean;
 }
 
 // Generate a temporary ID for new entries
@@ -130,6 +132,8 @@ export function QuoteHistoryDataGrid({
   onSaveQuote,
   onDeleteQuote,
   onChangeDataSource,
+  canEdit = true,
+  canDelete = true,
 }: QuoteHistoryDataGridProps) {
   const isMobile = useIsMobileViewport();
   // Get decimal precision based on asset kind
@@ -214,7 +218,7 @@ export function QuoteHistoryDataGrid({
         meta: { cell: { variant: "number", min: 0 } },
       }),
       // Actions column (only visible in manual mode)
-      ...(isManualDataSource
+      ...(isManualDataSource && canDelete
         ? [
             columnHelper.display({
               id: "actions",
@@ -239,7 +243,7 @@ export function QuoteHistoryDataGrid({
           ]
         : []),
     ],
-    [columnHelper, stepValue, isManualDataSource, handleDeleteRow],
+    [columnHelper, stepValue, isManualDataSource, canDelete, handleDeleteRow],
   );
 
   // Handle data changes from the grid
@@ -356,11 +360,12 @@ export function QuoteHistoryDataGrid({
     enableMultiRowSelection: true,
     enableSorting: true,
     enableSearch: true,
-    enablePaste: true,
+    enablePaste: canEdit,
+    readOnly: !canEdit,
     onDataChange,
-    onRowAdd,
-    onRowsAdd,
-    onRowsDelete,
+    onRowAdd: canEdit ? onRowAdd : undefined,
+    onRowsAdd: canEdit ? onRowsAdd : undefined,
+    onRowsDelete: canDelete ? onRowsDelete : undefined,
     initialState: {
       sorting: [{ id: "date", desc: true }],
     },
@@ -451,6 +456,8 @@ export function QuoteHistoryDataGrid({
           onSave={handleSave}
           onCancel={handleCancel}
           onChangeDataSource={onChangeDataSource}
+          canEdit={canEdit}
+          canDelete={canDelete}
         />
 
         <div className="divide-y rounded-md border">
@@ -460,7 +467,7 @@ export function QuoteHistoryDataGrid({
             mobilePageEntries.map((entry) => {
               const isEditing = mobileEditingId === entry.id;
 
-              if (isEditing && isManualDataSource) {
+              if (isEditing && isManualDataSource && canEdit) {
                 return (
                   <div key={entry.id} className="bg-muted/30 space-y-3 p-3">
                     <div className="flex items-center justify-between">
@@ -577,8 +584,8 @@ export function QuoteHistoryDataGrid({
               return (
                 <div
                   key={entry.id}
-                  className={`space-y-1.5 p-3 ${isManualDataSource ? "active:bg-muted/40 cursor-pointer" : ""}`}
-                  onClick={isManualDataSource ? () => setMobileEditingId(entry.id) : undefined}
+                  className={`space-y-1.5 p-3 ${isManualDataSource && canEdit ? "active:bg-muted/40 cursor-pointer" : ""}`}
+                  onClick={isManualDataSource && canEdit ? () => setMobileEditingId(entry.id) : undefined}
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-medium">{format(entry.date, "yyyy-MM-dd")}</span>
@@ -586,7 +593,7 @@ export function QuoteHistoryDataGrid({
                       <span className="text-sm font-semibold">
                         {formatAmount(entry.close, entry.currency, false)}
                       </span>
-                      {isManualDataSource && (
+                      {isManualDataSource && canDelete && (
                         <Button
                           variant="ghost"
                           size="icon"
@@ -674,6 +681,8 @@ export function QuoteHistoryDataGrid({
         onSave={handleSave}
         onCancel={handleCancel}
         onChangeDataSource={onChangeDataSource}
+        canEdit={canEdit}
+        canDelete={canDelete}
       />
 
       <div className="min-h-0 flex-1 overflow-hidden rounded-md border">

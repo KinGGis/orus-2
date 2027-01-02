@@ -20,6 +20,8 @@ interface QuoteHistoryToolbarProps {
   onSave: () => void;
   onCancel: () => void;
   onChangeDataSource?: (isManual: boolean) => void;
+  canEdit?: boolean;
+  canDelete?: boolean;
 }
 
 export function QuoteHistoryToolbar({
@@ -33,12 +35,14 @@ export function QuoteHistoryToolbar({
   onSave,
   onCancel,
   onChangeDataSource,
+  canEdit = true,
+  canDelete = true,
 }: QuoteHistoryToolbarProps) {
   return (
     <div className="flex items-center justify-between gap-2">
       {/* Left: action buttons */}
       <div className="flex items-center gap-2">
-        {isManualDataSource && (
+        {isManualDataSource && canEdit && (
           <>
             <Button variant="default" size="sm" onClick={onAddRow}>
               <Icons.Plus className="mr-1.5 h-4 w-4" />
@@ -54,7 +58,7 @@ export function QuoteHistoryToolbar({
           </>
         )}
 
-        {selectedRowCount > 0 && isManualDataSource && (
+        {selectedRowCount > 0 && isManualDataSource && canDelete && (
           <Button variant="outline" size="sm" onClick={onDeleteSelected}>
             <Icons.Trash className="mr-1.5 h-4 w-4" />
             Delete ({selectedRowCount})
@@ -79,7 +83,7 @@ export function QuoteHistoryToolbar({
       </div>
 
       {/* Right: manual tracking toggle */}
-      <Popover>
+      {canEdit && <Popover>
         <PopoverTrigger asChild>
           <div className="flex shrink-0 cursor-pointer items-center space-x-2">
             <Switch id="manual-tracking" checked={isManualDataSource} />
@@ -127,7 +131,7 @@ export function QuoteHistoryToolbar({
             </div>
           </div>
         </PopoverContent>
-      </Popover>
+      </Popover>}
     </div>
   );
 }

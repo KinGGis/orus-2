@@ -44,8 +44,13 @@ import { useUpdatePortfolioMutation } from "@/hooks/use-calculate-portfolio";
 import { useQueryClient } from "@tanstack/react-query";
 import { QueryKeys } from "@/lib/query-keys";
 import { useSettingsContext } from "@/lib/settings-provider";
+import { usePermissions } from "@/features/orus-integration/admin-hooks";
 
 export const HoldingsPage = () => {
+  const { canCreate, canEdit, canDelete } = usePermissions();
+  const canCreatePosition = canCreate("positions");
+  const canEditPosition = canEdit("positions");
+  const canDeletePosition = canDelete("positions");
   const isMobileViewport = useIsMobileViewport();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -130,8 +135,8 @@ export const HoldingsPage = () => {
     if (!selectedAccount || selectedAccount.id === PORTFOLIO_ACCOUNT_ID) {
       return false;
     }
-    return canAddHoldings(selectedAccount);
-  }, [selectedAccount]);
+    return canEditPosition && canAddHoldings(selectedAccount);
+  }, [selectedAccount, canEditPosition]);
 
   // Handler to convert AlternativeAssetHolding to AssetDetailsSheetAsset for editing
   const handleEditAsset = useCallback((holding: AlternativeAssetHolding) => {
@@ -346,7 +351,7 @@ export const HoldingsPage = () => {
                 : "Get started by adding your first transaction or quickly import your existing holdings from a CSV file."
             }
           >
-            <div className="flex flex-col items-center gap-3 sm:flex-row">
+            {(canEditHoldings || canCreatePosition) && <div className="flex flex-col items-center gap-3 sm:flex-row">
               {canEditHoldings ? (
                 <>
                   <Button size="default" onClick={() => setIsEditMode(true)}>
@@ -370,7 +375,7 @@ export const HoldingsPage = () => {
                   </Button>
                 </>
               )}
-            </div>
+            </div>}
           </EmptyPlaceholder>
         </div>
       ) : (
@@ -382,13 +387,12 @@ export const HoldingsPage = () => {
               isLoading={isDataLoading}
               showTotalReturn={showTotalReturn}
               setShowTotalReturn={setShowTotalReturn}
-              onClassify={(holding) =>
+              onClassify={canEditPosition ? (holding) =>
                 setClassifyAsset({
                   id: holding.instrument?.id ?? holding.id,
                   symbol: holding.instrument?.symbol ?? holding.id,
                   name: holding.instrument?.name ?? undefined,
-                })
-              }
+                }) : undefined}
             />
           </div>
 
@@ -423,10 +427,10 @@ export const HoldingsPage = () => {
             title="No assets yet"
             description="Add your first property, vehicle, collectible, or other asset."
           >
-            <Button size="default" onClick={() => setIsAlternativeAssetModalOpen(true)}>
+            {canCreatePosition && <Button size="default" onClick={() => setIsAlternativeAssetModalOpen(true)}>
               <Icons.Plus className="mr-2 h-4 w-4" />
               Add Asset
-            </Button>
+            </Button>}
           </EmptyPlaceholder>
         </div>
       ) : (
@@ -438,10 +442,10 @@ export const HoldingsPage = () => {
               isLoading={isDataLoading}
               emptyTitle="No assets"
               emptyDescription="Add your first asset using the button above."
-              onEdit={handleEditAsset}
-              onUpdateValue={setUpdateValueAsset}
+              onEdit={canEditPosition ? handleEditAsset : undefined}
+              onUpdateValue={canEditPosition ? setUpdateValueAsset : undefined}
               onViewHistory={handleViewHistory}
-              onDelete={handleDeleteAsset}
+              onDelete={canDeletePosition ? handleDeleteAsset : undefined}
               onRowClick={handleRowClick}
               isDeleting={isDeleting}
             />
@@ -469,10 +473,10 @@ export const HoldingsPage = () => {
             title="No liabilities yet"
             description="Track your mortgages, loans, and other debts."
           >
-            <Button size="default" onClick={() => setIsAlternativeAssetModalOpen(true)}>
+            {canCreatePosition && <Button size="default" onClick={() => setIsAlternativeAssetModalOpen(true)}>
               <Icons.Plus className="mr-2 h-4 w-4" />
               Add Liability
-            </Button>
+            </Button>}
           </EmptyPlaceholder>
         </div>
       ) : (
@@ -484,10 +488,10 @@ export const HoldingsPage = () => {
               isLoading={isDataLoading}
               emptyTitle="No liabilities"
               emptyDescription="Add your first liability using the button above."
-              onEdit={handleEditAsset}
-              onUpdateValue={setUpdateValueAsset}
+              onEdit={canEditPosition ? handleEditAsset : undefined}
+              onUpdateValue={canEditPosition ? setUpdateValueAsset : undefined}
               onViewHistory={handleViewHistory}
-              onDelete={handleDeleteAsset}
+              onDelete={canDeletePosition ? handleDeleteAsset : undefined}
               onRowClick={handleRowClick}
               isDeleting={isDeleting}
             />
@@ -510,7 +514,7 @@ export const HoldingsPage = () => {
     () => [
       {
         items: [
-          {
+          ...(canCreatePosition ? [{
             icon: Icons.Wallet,
             label: "Add Asset",
             onClick: () => {
@@ -530,16 +534,16 @@ export const HoldingsPage = () => {
             icon: Icons.Plus,
             label: "Add Activity",
             onClick: () => navigate("/activities/manage"),
-          },
-          {
+          }] : []),
+          ...(canEditPosition ? [{
             icon: Icons.Refresh,
             label: "Update Prices",
             onClick: () => updatePortfolioMutation.mutate(),
-          },
+          }] : []),
         ],
       },
     ],
-    [navigate, updatePortfolioMutation],
+    [navigate, updatePortfolioMutation, canCreatePosition, canEditPosition],
   );
 
   // Shared actions for header
@@ -573,11 +577,11 @@ export const HoldingsPage = () => {
             Update
           </Button>
         )}
-        <ActionPalette
+        {(canCreatePosition || canEditPosition) && <ActionPalette
           open={isActionPaletteOpen}
           onOpenChange={setIsActionPaletteOpen}
           groups={actionPaletteGroups}
-        />
+        />}
       </>
     ),
     [
@@ -590,6 +594,8 @@ export const HoldingsPage = () => {
       currentTab,
       isActionPaletteOpen,
       actionPaletteGroups,
+      canCreatePosition,
+      canEditPosition,
     ],
   );
 

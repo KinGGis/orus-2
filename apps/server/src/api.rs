@@ -57,6 +57,8 @@ pub mod shared;
 mod sync_crypto;
 mod taxonomies;
 mod users;
+mod write_permission_rules;
+mod write_permissions;
 
 #[utoipa::path(get, path = "/api/v1/healthz", responses((status = 200, description = "Health")))]
 pub async fn healthz() -> &'static str {
@@ -147,10 +149,15 @@ pub fn app_router(state: Arc<AppState>, config: &Config) -> Router {
     );
 
     let protected_api = if requires_auth {
-        protected_api.layer(middleware::from_fn_with_state(
-            state.clone(),
-            auth::require_jwt,
-        ))
+        protected_api
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                write_permissions::authorize_writes,
+            ))
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                auth::require_jwt,
+            ))
     } else {
         protected_api
     };

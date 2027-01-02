@@ -1,5 +1,6 @@
 import { getHolding } from "@/adapters";
 import { ActionPalette, type ActionPaletteGroup } from "@/components/action-palette";
+import { usePermissions } from "@/features/orus-integration/admin-hooks";
 import { TickerAvatar } from "@/components/ticker-avatar";
 import { useHapticFeedback } from "@/hooks";
 import { useAlternativeAssetHolding, useAlternativeHoldings } from "@/hooks/use-alternative-assets";
@@ -90,6 +91,14 @@ interface AssetDetailData {
 type AssetTab = "overview" | "lots" | "history";
 
 export const AssetProfilePage = () => {
+  const { canCreate, canEdit, canDelete, hasPermission } = usePermissions();
+  const canEditAsset = canEdit("stocks");
+  const canDeleteQuote = canDelete("stocks");
+  const canEditPosition = canEdit("positions");
+  const canCreatePosition = canCreate("positions");
+  const canDeletePosition = canDelete("positions");
+  const canSyncQuotes = hasPermission("sync", "market-data");
+  const canClassify = canEditAsset && canEditPosition;
   const { settings } = useSettingsContext();
   const baseCurrency = settings?.baseCurrency ?? "USD";
   const { assetId: encodedAssetId = "" } = useParams<{ assetId: string }>();
@@ -486,7 +495,7 @@ export const AssetProfilePage = () => {
                           {badge.categoryName}
                         </Badge>
                       ))}
-                      <Button
+                      {canClassify && <Button
                         variant="ghost"
                         size="sm"
                         className="h-6 text-xs"
@@ -496,10 +505,10 @@ export const AssetProfilePage = () => {
                         }}
                       >
                         More
-                      </Button>
+                      </Button>}
                     </>
                   ) : (
-                    <Button
+                    canClassify && <Button
                       variant="ghost"
                       size="sm"
                       className="text-muted-foreground h-6 text-xs"
@@ -553,6 +562,8 @@ export const AssetProfilePage = () => {
           data={quoteHistory ?? []}
           currency={profile?.currency ?? baseCurrency}
           isLiability={isLiability}
+          canEdit={canEditAsset}
+          canDelete={canDeleteQuote}
           onSaveQuote={(quote: Quote) => {
             saveQuoteMutation.mutate(quote);
           }}
@@ -565,6 +576,8 @@ export const AssetProfilePage = () => {
           currency={quote?.currency ?? profile?.currency ?? baseCurrency}
           assetKind={assetProfile?.kind}
           isManualDataSource={isManualPricingMode}
+          canEdit={canEditAsset}
+          canDelete={canDeleteQuote}
           onSaveQuote={(quote: Quote) => saveQuoteMutation.mutate(quote)}
           onDeleteQuote={(id: string) => deleteQuoteMutation.mutate(id)}
           onChangeDataSource={(isManual) => {
@@ -596,6 +609,9 @@ export const AssetProfilePage = () => {
     assetProfile,
     overviewSubTab,
     overviewSubTabs,
+    canClassify,
+    canEditAsset,
+    canDeleteQuote,
   ]);
 
   const isLoading = isHoldingLoading || isQuotesLoading || isAssetProfileLoading;
@@ -658,7 +674,7 @@ export const AssetProfilePage = () => {
                 }}
                 className="mr-2"
               />
-              <ActionPalette
+              {(canSyncQuotes || canEditAsset) && <ActionPalette
                 open={actionPaletteOpen}
                 onOpenChange={setActionPaletteOpen}
                 title={assetProfile.displayCode ?? assetId}
@@ -667,16 +683,16 @@ export const AssetProfilePage = () => {
                     {
                       title: "Manage",
                       items: [
-                        {
+                        ...(canSyncQuotes ? [{
                           icon: Icons.Refresh,
                           label: "Refresh Price",
                           onClick: handleRefreshQuotesWithConfirm,
-                        },
-                        {
+                        }] : []),
+                        ...(canEditAsset ? [{
                           icon: Icons.Pencil,
                           label: "Edit",
                           onClick: () => setEditSheetOpen(true),
-                        },
+                        }] : []),
                       ],
                     },
                   ] satisfies ActionPaletteGroup[]
@@ -686,7 +702,7 @@ export const AssetProfilePage = () => {
                     <Icons.DotsThreeVertical className="h-5 w-5" weight="fill" />
                   </Button>
                 }
-              />
+              />}
             </div>
           }
         />
@@ -724,6 +740,8 @@ export const AssetProfilePage = () => {
               currency={profile?.currency ?? baseCurrency}
               assetKind={assetProfile?.kind}
               isManualDataSource={isManualPricingMode}
+              canEdit={canEditAsset}
+              canDelete={canDeleteQuote}
               onSaveQuote={(quote: Quote) => saveQuoteMutation.mutate(quote)}
               onDeleteQuote={(id: string) => deleteQuoteMutation.mutate(id)}
               onChangeDataSource={(isManual) => {
@@ -792,7 +810,8 @@ export const AssetProfilePage = () => {
                 className="md:text-base"
               />
             </div>
-            <ActionPalette
+            {((isAltAsset && (canEditPosition || canDeletePosition)) ||
+              (!isAltAsset && (canCreatePosition || canSyncQuotes || canEditAsset))) && <ActionPalette
               open={actionPaletteOpen}
               onOpenChange={setActionPaletteOpen}
               title={
@@ -803,7 +822,7 @@ export const AssetProfilePage = () => {
               groups={
                 isAltAsset && altHolding
                   ? ([
-                      {
+                      ...(canEditPosition ? [{
                         title: "Valuation",
                         items: [
                           {
@@ -812,34 +831,32 @@ export const AssetProfilePage = () => {
                             onClick: () => altAssetActions.openUpdateValuation(),
                           },
                         ],
-                      },
+                      }] : []),
                       {
                         title: "Manage",
                         items: [
-                          {
+                          ...(canEditPosition ? [{
                             icon: Icons.Pencil,
                             label: "Edit Details",
                             onClick: () => altAssetActions.openEditDetails(),
-                          },
-                          ...(altAssetActions.isLinkableAsset
-                            ? [
-                                {
+                          }] : []),
+                          ...(canEditPosition && altAssetActions.isLinkableAsset
+                            ? [{
                                   icon: Icons.Link,
                                   label: "Add Liability",
                                   onClick: () => altAssetActions.openAddLiability(),
-                                },
-                              ]
+                              }]
                             : []),
-                          {
+                          ...(canDeletePosition ? [{
                             icon: Icons.Trash,
                             label: "Delete",
                             onClick: () => altAssetActions.openDeleteConfirm(),
-                          },
+                          }] : []),
                         ],
                       },
                     ] satisfies ActionPaletteGroup[])
                   : ([
-                      {
+                      ...(canCreatePosition ? [{
                         title: "Record Transaction",
                         items: [
                           {
@@ -873,22 +890,22 @@ export const AssetProfilePage = () => {
                               navigate(`/activities/manage?assetId=${encodeURIComponent(assetId)}`),
                           },
                         ],
-                      },
-                      {
+                      }] : []),
+                      ...((canSyncQuotes || canEditAsset) ? [{
                         title: "Manage",
                         items: [
-                          {
+                          ...(canSyncQuotes ? [{
                             icon: Icons.Refresh,
                             label: "Refresh Price",
                             onClick: handleRefreshQuotesWithConfirm,
-                          },
-                          {
+                          }] : []),
+                          ...(canEditAsset ? [{
                             icon: Icons.Pencil,
                             label: "Edit",
                             onClick: () => setEditSheetOpen(true),
-                          },
+                          }] : []),
                         ],
-                      },
+                      }] : []),
                     ] satisfies ActionPaletteGroup[])
               }
               trigger={
@@ -896,7 +913,7 @@ export const AssetProfilePage = () => {
                   <Icons.DotsThreeVertical className="h-5 w-5" weight="fill" />
                 </Button>
               }
-            />
+            />}
           </div>
         }
       >
@@ -919,7 +936,7 @@ export const AssetProfilePage = () => {
             )
           )}
           <div className="flex min-w-0 flex-col justify-center">
-            <h1 className="truncate text-base font-semibold leading-tight md:text-lg">
+            <h1 className="break-words text-base font-semibold leading-tight md:truncate md:text-lg">
               {assetProfile?.name ?? holding?.instrument?.name ?? assetId ?? "-"}
             </h1>
             <p className="text-muted-foreground flex items-center gap-1.5 text-xs leading-tight md:text-sm">
@@ -1080,7 +1097,7 @@ export const AssetProfilePage = () => {
                               {badge.categoryName}
                             </Badge>
                           ))}
-                          <Button
+                          {canClassify && <Button
                             variant="ghost"
                             size="sm"
                             className="h-6 text-xs"
@@ -1090,10 +1107,10 @@ export const AssetProfilePage = () => {
                             }}
                           >
                             More
-                          </Button>
+                          </Button>}
                         </>
                       ) : (
-                        <Button
+                        canClassify && <Button
                           variant="ghost"
                           size="sm"
                           className="text-muted-foreground h-6 text-xs"
@@ -1142,6 +1159,8 @@ export const AssetProfilePage = () => {
                   data={quoteHistory ?? []}
                   currency={profile?.currency ?? baseCurrency}
                   isLiability={isLiability}
+                  canEdit={canEditAsset}
+                  canDelete={canDeleteQuote}
                   onSaveQuote={(quote: Quote) => {
                     saveQuoteMutation.mutate(quote);
                   }}
@@ -1154,6 +1173,8 @@ export const AssetProfilePage = () => {
                   currency={quote?.currency ?? profile?.currency ?? baseCurrency}
                   assetKind={assetProfile?.kind}
                   isManualDataSource={isManualPricingMode}
+                  canEdit={canEditAsset}
+                  canDelete={canDeleteQuote}
                   onSaveQuote={(quote: Quote) => saveQuoteMutation.mutate(quote)}
                   onDeleteQuote={(id: string) => deleteQuoteMutation.mutate(id)}
                   onChangeDataSource={(isManual) => {

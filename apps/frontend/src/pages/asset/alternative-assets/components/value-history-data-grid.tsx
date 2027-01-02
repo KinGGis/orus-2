@@ -54,6 +54,8 @@ interface ValueHistoryDataGridProps {
   onSaveQuote: (quote: Quote) => void;
   /** Callback to delete a quote */
   onDeleteQuote: (quoteId: string) => void;
+  canEdit?: boolean;
+  canDelete?: boolean;
 }
 
 // Generate a temporary ID for new entries
@@ -105,6 +107,8 @@ export function ValueHistoryDataGrid({
   isLiability = false,
   onSaveQuote,
   onDeleteQuote,
+  canEdit = true,
+  canDelete = true,
 }: ValueHistoryDataGridProps) {
   // Convert quotes to local entries
   const initialEntries = useMemo(
@@ -174,7 +178,7 @@ export function ValueHistoryDataGrid({
         enableSorting: false,
         enableResizing: false,
         enableHiding: false,
-        cell: ({ row }) => (
+        cell: ({ row }) => canDelete ? (
           <div className="flex size-full items-center justify-center">
             <Button
               variant="ghost"
@@ -185,10 +189,10 @@ export function ValueHistoryDataGrid({
               <Icons.X className="h-4 w-4" />
             </Button>
           </div>
-        ),
+        ) : null,
       }),
     ],
-    [columnHelper, isLiability, handleDeleteRow],
+    [columnHelper, isLiability, handleDeleteRow, canDelete],
   );
 
   // Handle data changes from the grid
@@ -295,11 +299,12 @@ export function ValueHistoryDataGrid({
     enableMultiRowSelection: true,
     enableSorting: true,
     enableSearch: true,
-    enablePaste: true,
+    enablePaste: canEdit,
+    readOnly: !canEdit,
     onDataChange,
-    onRowAdd,
-    onRowsAdd,
-    onRowsDelete,
+    onRowAdd: canEdit ? onRowAdd : undefined,
+    onRowsAdd: canEdit ? onRowsAdd : undefined,
+    onRowsDelete: canDelete ? onRowsDelete : undefined,
     initialState: {
       sorting: [{ id: "date", desc: true }],
     },
@@ -357,6 +362,8 @@ export function ValueHistoryDataGrid({
         onSave={handleSave}
         onCancel={handleCancel}
         isLiability={isLiability}
+        canEdit={canEdit}
+        canDelete={canDelete}
       />
 
       <div className="min-h-0 flex-1 overflow-hidden rounded-md border">

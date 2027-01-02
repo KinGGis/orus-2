@@ -30,8 +30,14 @@ import { useAssetManagement } from "./hooks/use-asset-management";
 import { useAssets } from "./hooks/use-assets";
 import { useLatestQuotes } from "./hooks/use-latest-quotes";
 import { useAssignAssetToCategory, useTaxonomies } from "@/hooks/use-taxonomies";
+import { usePermissions } from "@/features/orus-integration/admin-hooks";
 
 export default function AssetsPage() {
+  const { canCreate, canEdit, canDelete, hasPermission } = usePermissions();
+  const canCreateAsset = canCreate("stocks");
+  const canEditAsset = canEdit("stocks");
+  const canDeleteAsset = canDelete("stocks");
+  const canSyncQuotes = hasPermission("sync", "market-data");
   const { assets, isLoading } = useAssets();
   const { createAssetMutation, deleteAssetMutation } = useAssetManagement();
   const refetchQuotesMutation = useSyncMarketDataMutation(true);
@@ -175,10 +181,12 @@ export default function AssetsPage() {
         heading="Securities"
         text="Browse and manage the securities available in your portfolio."
       >
-        <Button onClick={() => setCreateDialogOpen(true)} size="sm">
-          <Icons.Plus className="mr-2 h-4 w-4" />
-          Add Security
-        </Button>
+        {canCreateAsset && (
+          <Button onClick={() => setCreateDialogOpen(true)} size="sm">
+            <Icons.Plus className="mr-2 h-4 w-4" />
+            Add Security
+          </Button>
+        )}
       </SettingsHeader>
       <Separator />
       <div className="w-full">
@@ -194,6 +202,9 @@ export default function AssetsPage() {
             onRefetchQuotes={(asset) => setAssetPendingRefetch(asset)}
             isUpdatingQuotes={updateQuotesMutation.isPending}
             isRefetchingQuotes={refetchQuotesMutation.isPending}
+            canEdit={canEditAsset}
+            canDelete={canDeleteAsset}
+            canSyncQuotes={canSyncQuotes}
           />
         ) : (
           <AssetsTable
@@ -207,6 +218,9 @@ export default function AssetsPage() {
             onRefetchQuotes={(asset) => setAssetPendingRefetch(asset)}
             isUpdatingQuotes={updateQuotesMutation.isPending}
             isRefetchingQuotes={refetchQuotesMutation.isPending}
+            canEdit={canEditAsset}
+            canDelete={canDeleteAsset}
+            canSyncQuotes={canSyncQuotes}
           />
         )}
       </div>

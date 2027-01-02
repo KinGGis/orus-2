@@ -643,6 +643,8 @@ export function usePermissions() {
   const hasPermission = useCallback(
     (resource: string, action: string): boolean => {
       if (userRole === "superadmin") return true;
+      if (action !== "view" && action !== "reveal_sensitive" &&
+          !["admin", "portfolio_manager", "trader"].includes(userRole ?? "")) return false;
       const permission = permissions.find((p) => p.resource === resource && p.action === action);
       return permission?.allowed ?? false;
     },
@@ -752,12 +754,14 @@ export const PERMISSION_RESOURCES = [
   { resource: "dashboard", label: "Tableau de bord", actions: ["view"] },
   { resource: "positions", label: "Positions", actions: ["view", "create", "edit", "delete"] },
   { resource: "stocks", label: "Stock Management", actions: ["view", "create", "edit", "delete"] },
-  { resource: "cash", label: "Cash", actions: ["view", "create", "edit"] },
+  { resource: "cash", label: "Cash", actions: ["view", "create", "edit", "delete"] },
   { resource: "debt", label: "Debt Management", actions: ["view", "create", "edit", "delete"] },
-  { resource: "private_equity", label: "Private Equity", actions: ["view", "create", "edit", "delete"] },
-  { resource: "risk_journal", label: "Risk & Journal", actions: ["view", "create", "edit"] },
+  { resource: "private-equity", label: "Private Equity", actions: ["view", "create", "edit", "delete"] },
+  { resource: "accounting", label: "Comptabilité", actions: ["view", "create", "edit", "delete"] },
+  { resource: "risk", label: "Risk & Journal", actions: ["view", "create", "edit", "delete"] },
   { resource: "registry", label: "Actionnaires", actions: ["view", "create", "edit", "delete"] },
   { resource: "dca", label: "Programme DCA", actions: ["view", "edit"] },
   { resource: "reports", label: "Rapports", actions: ["view", "generate", "share"] },
   { resource: "settings", label: "Paramètres", actions: ["view", "edit"] },
+  { resource: "sync", label: "Synchronisation", actions: ["ibkr", "market-data", "revolut"] },
 ];
