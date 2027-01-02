@@ -86,7 +86,7 @@ The frontend expects same-origin API access. Keep that behavior in production by
 - `/api/*`
 - `/docs/*`
 
-`vercel.mjs` routes production deployments to `orus-2.onrender.com` and preview deployments to `orus-2-1.onrender.com`. Enable access to Vercel system environment variables so `VERCEL_ENV` is available; an unknown environment fails the deployment rather than selecting the wrong backend.
+`vercel.json` routes the configured production domains to `orus-2.onrender.com`. Other domains, including preview and deployment-specific URLs, use `orus-2-1.onrender.com`. Add any new production domain to the rules in both Vercel configuration files before using it.
 
 ## First rollout sequence
 
