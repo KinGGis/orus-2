@@ -46,14 +46,20 @@ impl std::fmt::Display for CookieSecurePolicy {
 
 #[derive(Clone)]
 pub struct AuthConfig {
-    pub password_hash: String,
+    pub password_hash: Option<String>,
     pub jwt_secret: Vec<u8>,
     pub access_token_ttl: Duration,
     pub cookie_secure: CookieSecurePolicy,
 }
 
+#[derive(Clone)]
+pub struct OrusAuthConfig {
+    pub supabase_url: String,
+    pub supabase_anon_key: String,
+}
+
 pub struct AuthManager {
-    password_hash: String,
+    password_hash: Option<String>,
     encoding_key: EncodingKey,
     decoding_key: DecodingKey,
     validation: Validation,
@@ -61,11 +67,33 @@ pub struct AuthManager {
     cookie_secure: CookieSecurePolicy,
 }
 
+pub struct OrusAuthManager {
+    client: reqwest::Client,
+    user_info_url: String,
+    user_roles_url: String,
+    supabase_anon_key: String,
+}
+
+/// Orus user behind the request session; empty for password/local sessions
+/// and for sessions issued before identities were carried.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionUser {
+    pub user_id: Option<String>,
+    pub role: Option<String>,
+}
+
+impl SessionUser {
+    pub fn has_role(&self, roles: &[&str]) -> bool {
+        self.role.as_deref().is_some_and(|r| roles.contains(&r))
+    }
+}
+
 #[derive(Debug)]
 pub enum AuthError {
     Unauthorized,
     InvalidCredentials,
     NotConfigured,
+    Disabled(String),
     Internal(String),
 }
 
@@ -80,6 +108,19 @@ pub(crate) struct Claims {
     sub: String,
     exp: usize,
     iat: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+}
+
+impl Claims {
+    fn session_user(&self) -> SessionUser {
+        SessionUser {
+            user_id: self.uid.clone(),
+            role: self.role.clone(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -102,7 +143,9 @@ pub struct AuthStatusResponse {
 
 impl AuthManager {
     pub fn new(config: &AuthConfig) -> anyhow::Result<Self> {
-        PasswordHash::new(&config.password_hash)?;
+        if let Some(password_hash) = &config.password_hash {
+            PasswordHash::new(password_hash)?;
+        }
         let encoding_key = EncodingKey::from_secret(&config.jwt_secret);
         let decoding_key = DecodingKey::from_secret(&config.jwt_secret);
         let mut validation = Validation::new(Algorithm::HS256);
@@ -117,8 +160,15 @@ impl AuthManager {
         })
     }
 
+    pub fn password_enabled(&self) -> bool {
+        self.password_hash.is_some()
+    }
+
     pub fn verify_password(&self, candidate: &str) -> Result<(), AuthError> {
-        let parsed = PasswordHash::new(&self.password_hash).map_err(|e| {
+        let password_hash = self.password_hash.as_ref().ok_or_else(|| {
+            AuthError::Disabled("Password login is disabled for this server".into())
+        })?;
+        let parsed = PasswordHash::new(password_hash).map_err(|e| {
             AuthError::Internal(format!("Invalid password hash configuration: {e}"))
         })?;
         Argon2::default()
@@ -129,7 +179,7 @@ impl AuthManager {
             })
     }
 
-    pub fn issue_token(&self) -> Result<String, AuthError> {
+    pub fn issue_token(&self, user: &SessionUser) -> Result<String, AuthError> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| AuthError::Internal("System clock is before UNIX_EPOCH".into()))?;
@@ -138,6 +188,8 @@ impl AuthManager {
             sub: "wealthfolio-web".to_string(),
             iat: now.as_secs() as usize,
             exp: exp.as_secs() as usize,
+            uid: user.user_id.clone(),
+            role: user.role.clone(),
         };
         encode(&Header::default(), &claims, &self.encoding_key)
             .map_err(|e| AuthError::Internal(format!("Failed to sign token: {e}")))
@@ -187,6 +239,93 @@ impl AuthManager {
     }
 }
 
+impl OrusAuthManager {
+    pub fn new(config: &OrusAuthConfig) -> anyhow::Result<Self> {
+        let supabase_url = config.supabase_url.trim().trim_end_matches('/');
+        let supabase_anon_key = config.supabase_anon_key.trim();
+
+        if supabase_url.is_empty() {
+            anyhow::bail!("Orus Supabase URL must not be empty");
+        }
+        if supabase_anon_key.is_empty() {
+            anyhow::bail!("Orus Supabase anon key must not be empty");
+        }
+
+        Ok(Self {
+            client: reqwest::Client::new(),
+            user_info_url: format!("{supabase_url}/auth/v1/user"),
+            user_roles_url: format!("{supabase_url}/rest/v1/user_roles"),
+            supabase_anon_key: supabase_anon_key.to_string(),
+        })
+    }
+
+    /// Validates a Supabase access token and resolves the user and their app role.
+    pub async fn validate_token(&self, token: &str) -> Result<SessionUser, AuthError> {
+        let response = self
+            .client
+            .get(&self.user_info_url)
+            .header("apikey", &self.supabase_anon_key)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|err| AuthError::Internal(format!("Failed to validate Orus token: {err}")))?;
+
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                return Err(AuthError::Unauthorized)
+            }
+            status => {
+                return Err(AuthError::Internal(format!(
+                    "Unexpected Orus auth response status: {status}"
+                )))
+            }
+        }
+
+        #[derive(Deserialize)]
+        struct UserInfo {
+            id: String,
+        }
+        let user: UserInfo = response
+            .json()
+            .await
+            .map_err(|err| AuthError::Internal(format!("Invalid Orus user payload: {err}")))?;
+        let role = self.fetch_role(token, &user.id).await?;
+        Ok(SessionUser {
+            user_id: Some(user.id),
+            role,
+        })
+    }
+
+    /// Reads the user's role with their own token (RLS lets a user read their role).
+    async fn fetch_role(&self, token: &str, user_id: &str) -> Result<Option<String>, AuthError> {
+        #[derive(Deserialize)]
+        struct RoleRow {
+            role: String,
+        }
+        let response = self
+            .client
+            .get(&self.user_roles_url)
+            .query(&[("select", "role"), ("user_id", &format!("eq.{user_id}"))])
+            .header("apikey", &self.supabase_anon_key)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|err| AuthError::Internal(format!("Failed to read the Orus role: {err}")))?;
+        if !response.status().is_success() {
+            return Err(AuthError::Internal(format!(
+                "Unexpected Orus role response status: {}",
+                response.status()
+            )));
+        }
+        let rows: Vec<RoleRow> = response
+            .json()
+            .await
+            .map_err(|err| AuthError::Internal(format!("Invalid Orus role payload: {err}")))?;
+        Ok(rows.into_iter().next().map(|r| r.role))
+    }
+}
+
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
@@ -198,6 +337,7 @@ impl IntoResponse for AuthError {
                 StatusCode::NOT_FOUND,
                 "Authentication is not configured for this server".to_string(),
             ),
+            AuthError::Disabled(message) => (StatusCode::FORBIDDEN, message),
             AuthError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
         };
         let body = Json(AuthErrorBody {
@@ -257,9 +397,15 @@ pub async fn login(
     headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> Result<Response, AuthError> {
+    if state.orus_auth.is_some() {
+        return Err(AuthError::Disabled(
+            "Password login is disabled. Authenticate with Orus instead.".into(),
+        ));
+    }
+
     let auth = state.auth.as_ref().ok_or(AuthError::NotConfigured)?.clone();
     auth.verify_password(&payload.password)?;
-    let token = auth.issue_token()?;
+    let token = auth.issue_token(&SessionUser::default())?;
     let ttl_secs = auth.expires_in().as_secs();
     let cookie_value = build_session_cookie(&token, ttl_secs, auth.should_secure_cookie(&headers));
 
@@ -298,16 +444,57 @@ pub async fn auth_me(
         return Ok(Json(serde_json::json!({"authenticated": true})));
     };
     let token = extract_token(&request)?;
-    auth.validate_token(&token).map(|_| ())?;
-    Ok(Json(serde_json::json!({"authenticated": true})))
+    let user = auth.validate_token(&token)?.session_user();
+    Ok(Json(serde_json::json!({
+        "authenticated": true,
+        "userId": user.user_id,
+        "role": user.role,
+    })))
 }
 
 pub async fn auth_status(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
 ) -> Json<AuthStatusResponse> {
     Json(AuthStatusResponse {
-        requires_password: state.auth.is_some(),
+        requires_password: state
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.password_enabled())
+            && state.orus_auth.is_none(),
     })
+}
+
+pub async fn establish_orus_session(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    request: Request<Body>,
+) -> Result<Response, AuthError> {
+    let auth = state.auth.as_ref().ok_or(AuthError::NotConfigured)?.clone();
+    let orus_auth = state
+        .orus_auth
+        .as_ref()
+        .ok_or(AuthError::NotConfigured)?
+        .clone();
+    let token = extract_token(&request)?;
+
+    let user = orus_auth.validate_token(&token).await?;
+
+    let session_token = auth.issue_token(&user)?;
+    let ttl_secs = auth.expires_in().as_secs();
+    let cookie_value = build_session_cookie(
+        &session_token,
+        ttl_secs,
+        auth.should_secure_cookie(&headers),
+    );
+
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(
+        SET_COOKIE,
+        HeaderValue::from_str(&cookie_value)
+            .map_err(|e| AuthError::Internal(format!("Failed to set cookie: {e}")))?,
+    );
+
+    Ok(response)
 }
 
 pub async fn require_jwt(
@@ -318,11 +505,14 @@ pub async fn require_jwt(
     request.extensions_mut().insert(state.clone());
 
     let Some(auth) = state.auth.clone() else {
+        request.extensions_mut().insert(SessionUser::default());
         return Ok(next.run(request).await);
     };
 
     let token = extract_token(&request)?;
     let claims = auth.validate_token(&token)?;
+    let user = claims.session_user();
+    request.extensions_mut().insert(user.clone());
 
     // Sliding session: refresh the cookie when past 50% of TTL
     let needs_refresh = auth.should_refresh(&claims);
@@ -331,7 +521,7 @@ pub async fn require_jwt(
     let mut response = next.run(request).await;
 
     if needs_refresh {
-        if let Ok(new_token) = auth.issue_token() {
+        if let Ok(new_token) = auth.issue_token(&user) {
             let ttl_secs = auth.expires_in().as_secs();
             let cookie = build_session_cookie(&new_token, ttl_secs, secure.unwrap_or(false));
             if let Ok(val) = HeaderValue::from_str(&cookie) {
@@ -390,7 +580,9 @@ mod tests {
 
     fn make_manager(policy: CookieSecurePolicy) -> AuthManager {
         let config = AuthConfig {
-            password_hash: "$argon2i$v=19$m=16,t=2,p=1$MTIzMjMyMzIz$/5nvsvwbwLNOxDtDae5XMQ".into(),
+            password_hash: Some(
+                "$argon2i$v=19$m=16,t=2,p=1$MTIzMjMyMzIz$/5nvsvwbwLNOxDtDae5XMQ".into(),
+            ),
             jwt_secret: vec![0u8; 32],
             access_token_ttl: Duration::from_secs(3600),
             cookie_secure: policy,
@@ -462,5 +654,30 @@ mod tests {
     fn never_with_https_header() {
         let mgr = make_manager(CookieSecurePolicy::Never);
         assert!(!mgr.should_secure_cookie(&headers_with_proto("https")));
+    }
+
+    #[test]
+    fn token_carries_the_session_user() {
+        let mgr = make_manager(CookieSecurePolicy::Never);
+        let user = SessionUser {
+            user_id: Some("u-1".into()),
+            role: Some("admin".into()),
+        };
+        let token = mgr.issue_token(&user).unwrap();
+        assert_eq!(mgr.validate_token(&token).unwrap().session_user(), user);
+    }
+
+    #[test]
+    fn legacy_token_without_identity_is_anonymous() {
+        let mgr = make_manager(CookieSecurePolicy::Never);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as usize;
+        let legacy = serde_json::json!({ "sub": "wealthfolio-web", "iat": now, "exp": now + 60 });
+        let token = encode(&Header::default(), &legacy, &mgr.encoding_key).unwrap();
+        let user = mgr.validate_token(&token).unwrap().session_user();
+        assert_eq!(user, SessionUser::default());
+        assert!(!user.has_role(&["admin"]));
     }
 }

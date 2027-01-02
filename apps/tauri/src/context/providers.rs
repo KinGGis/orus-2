@@ -207,6 +207,7 @@ pub async fn initialize_context(
         snapshot_service.clone(),
         quote_service.clone(),
         fx_service.clone(),
+        account_repository.clone(),
     ));
 
     let performance_service = Arc::new(PerformanceService::new_with_timezone(
@@ -266,7 +267,8 @@ pub async fn initialize_context(
             snapshot_repository.clone(),
         )
         .with_event_sink(domain_event_sink.clone())
-        .with_snapshot_service(snapshot_service.clone()),
+        .with_snapshot_service(snapshot_service.clone())
+        .with_quote_service(quote_service.clone()),
     );
 
     let connect_service = Arc::new(ConnectService::new(secret_store.clone()));

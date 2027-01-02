@@ -1,0 +1,51 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "has": [{ "type": "host", "value": "orus.dualforcecapital.com" }],
+      "destination": "https://orus-2.onrender.com/api/:path*"
+    },
+    {
+      "source": "/docs/:path*",
+      "has": [{ "type": "host", "value": "orus.dualforcecapital.com" }],
+      "destination": "https://orus-2.onrender.com/docs/:path*"
+    },
+    {
+      "source": "/api/:path*",
+      "has": [{ "type": "host", "value": "orus-2.vercel.app" }],
+      "destination": "https://orus-2.onrender.com/api/:path*"
+    },
+    {
+      "source": "/docs/:path*",
+      "has": [{ "type": "host", "value": "orus-2.vercel.app" }],
+      "destination": "https://orus-2.onrender.com/docs/:path*"
+    },
+    {
+      "source": "/api/:path*",
+      "has": [
+        { "type": "host", "value": "orus-2-git-main-rgisweb3-gmailcoms-projects.vercel.app" }
+      ],
+      "destination": "https://orus-2.onrender.com/api/:path*"
+    },
+    {
+      "source": "/docs/:path*",
+      "has": [
+        { "type": "host", "value": "orus-2-git-main-rgisweb3-gmailcoms-projects.vercel.app" }
+      ],
+      "destination": "https://orus-2.onrender.com/docs/:path*"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "https://orus-2-1.onrender.com/api/:path*"
+    },
+    {
+      "source": "/docs/:path*",
+      "destination": "https://orus-2-1.onrender.com/docs/:path*"
+    },
+    {
+      "source": "/((?!api/|docs/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

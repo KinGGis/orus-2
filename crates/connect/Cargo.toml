@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 wealthfolio-core = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
@@ -13,11 +13,16 @@ thiserror = { workspace = true }
 async-trait = { workspace = true }
 uuid = { workspace = true }
 rust_decimal = { workspace = true }
+rust_decimal_macros = { workspace = true }
 log = { workspace = true }
 
 # HTTP client (for Connect API)
 reqwest = { workspace = true }
 base64 = "0.22"
+
+# OAuth PKCE (IBKR MCP)
+sha2 = { workspace = true }
+rand = { workspace = true }
 
 [features]
 default = ["broker"]

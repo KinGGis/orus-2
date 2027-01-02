@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use crate::accounts::{Account, AccountServiceTrait};
 use crate::activities::activities_constants::{
-    classify_import_activity, is_garbage_symbol, requires_symbol, ImportSymbolDisposition,
-    ACTIVITY_TYPE_TRANSFER_IN, ACTIVITY_TYPE_TRANSFER_OUT,
+    classify_import_activity, is_garbage_symbol, keeps_signed_amount, requires_symbol,
+    ImportSymbolDisposition, ACTIVITY_TYPE_TRANSFER_IN, ACTIVITY_TYPE_TRANSFER_OUT,
 };
 use crate::activities::activities_errors::ActivityError;
 use crate::activities::activities_model::*;
@@ -30,6 +30,11 @@ use crate::Result;
 use log::warn;
 use uuid::Uuid;
 use wealthfolio_market_data::mic_to_currency;
+
+/// Maximum total time spent resolving missing symbols to exchange MICs during
+/// import validation. Kept below the server request timeout so a slow or
+/// unreachable market-data provider degrades gracefully instead of returning 408.
+const SYMBOL_RESOLUTION_BUDGET_SECS: u64 = 12;
 
 /// Service for managing activities
 pub struct ActivityService {
@@ -403,11 +408,123 @@ impl ActivityService {
                             .map(str::trim)
                             .is_none_or(str::is_empty)
                     {
-                        Self::add_activity_error(
-                            &mut activity,
-                            "exchangeMic",
-                            "Exchange MIC is missing. Re-run import check before applying.",
+                        // Try to recover MIC from symbol suffix (e.g. SAP.FRK) or an existing asset.
+                        let (base_symbol, suffix_mic) = parse_symbol_with_exchange_suffix(&activity.symbol);
+                        if let Some(sfx) = suffix_mic {
+                            activity.exchange_mic = Some(sfx.to_string());
+                        }
+
+                        let existing_id = self.find_existing_asset_id(
+                            base_symbol,
+                            activity.exchange_mic.as_deref(),
+                            instrument_type.as_ref(),
+                            activity.quote_ccy.as_deref(),
                         );
+
+                        if let Some(existing_id) = existing_id {
+                            if let Ok(asset) = self.asset_service.get_asset_by_id(&existing_id) {
+                                if activity
+                                    .exchange_mic
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .is_none_or(str::is_empty)
+                                {
+                                    activity.exchange_mic = asset.instrument_exchange_mic;
+                                }
+                                if activity.quote_mode.is_none() {
+                                    activity.quote_mode =
+                                        Some(asset.quote_mode.as_db_str().to_string());
+                                }
+                            }
+                        } else if activity
+                            .exchange_mic
+                            .as_deref()
+                            .map(str::trim)
+                            .is_none_or(str::is_empty)
+                        {
+                            // Fallback: match known assets by symbol candidates even when the incoming
+                            // symbol is abbreviated (e.g. "MC" vs stored "MC.PA").
+                            let assets = self.asset_service.get_assets().unwrap_or_default();
+                            let expected_type = instrument_type.as_ref();
+
+                            for candidate in symbol_resolution_candidates(base_symbol) {
+                                let candidate_upper = candidate.to_uppercase();
+                                let matched_asset = assets.iter().find(|asset| {
+                                    let type_matches = expected_type.is_none_or(|expected| {
+                                        // Legacy assets may have no instrument_type persisted.
+                                        asset.instrument_type
+                                            .as_ref()
+                                            .is_none_or(|stored| stored == expected)
+                                    });
+
+                                    let symbol_matches = asset
+                                        .instrument_symbol
+                                        .as_ref()
+                                        .map(|s| s.to_uppercase() == candidate_upper)
+                                        .unwrap_or(false)
+                                        || asset
+                                            .display_code
+                                            .as_ref()
+                                            .map(|s| s.to_uppercase() == candidate_upper)
+                                            .unwrap_or(false);
+
+                                    type_matches && symbol_matches
+                                });
+
+                                if let Some(asset) = matched_asset {
+                                    if let Some(mic) = asset.instrument_exchange_mic.clone() {
+                                        activity.exchange_mic = Some(mic);
+                                    }
+                                    if activity.quote_mode.is_none() {
+                                        activity.quote_mode =
+                                            Some(asset.quote_mode.as_db_str().to_string());
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+
+                        let still_missing_mic = activity
+                            .exchange_mic
+                            .as_deref()
+                            .map(str::trim)
+                            .is_none_or(str::is_empty);
+
+                        let has_existing_symbol_asset = if still_missing_mic {
+                            let assets = self.asset_service.get_assets().unwrap_or_default();
+                            symbol_resolution_candidates(base_symbol).iter().any(|candidate| {
+                                let candidate_upper = candidate.to_uppercase();
+                                assets.iter().any(|asset| {
+                                    asset
+                                        .instrument_symbol
+                                        .as_ref()
+                                        .map(|s| s.to_uppercase() == candidate_upper)
+                                        .unwrap_or(false)
+                                        || asset
+                                            .display_code
+                                            .as_ref()
+                                            .map(|s| s.to_uppercase() == candidate_upper)
+                                            .unwrap_or(false)
+                                })
+                            })
+                        } else {
+                            false
+                        };
+
+                        if still_missing_mic && !has_existing_symbol_asset {
+                            warn!(
+                                "Import apply missing MIC after fallback: line={:?}, symbol='{}', quote_ccy={:?}, instrument_type={:?}",
+                                activity.line_number,
+                                activity.symbol,
+                                activity.quote_ccy,
+                                instrument_type
+                            );
+                            Self::add_activity_warning(
+                                &mut activity,
+                                "exchangeMic",
+                                "Exchange MIC is missing. Proceeding without MIC; verify symbol/exchange mapping.",
+                            );
+                        }
                     }
                 }
             }
@@ -469,10 +586,42 @@ impl ActivityService {
             }
         }
 
-        // 3. Resolve missing symbols via quote service using the activity currency
-        for (symbol, currency) in missing {
-            let exchange_mic = self.resolve_symbol_exchange_mic(&symbol, &currency).await;
-            cache.insert((symbol, currency), exchange_mic);
+        // 3. Resolve missing symbols via quote service concurrently, bounded by an
+        //    overall timeout so import validation stays responsive even when the
+        //    market-data provider is slow or unreachable. The exchange MIC is
+        //    best-effort here and is re-resolved later during portfolio sync, so
+        //    unresolved symbols safely default to None rather than blocking the
+        //    request until the server-side timeout returns a 408.
+        if !missing.is_empty() {
+            let resolutions = missing.iter().map(|(symbol, currency)| async move {
+                let mic = self.resolve_symbol_exchange_mic(symbol, currency).await;
+                ((symbol.clone(), currency.clone()), mic)
+            });
+
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(SYMBOL_RESOLUTION_BUDGET_SECS),
+                futures::future::join_all(resolutions),
+            )
+            .await
+            {
+                Ok(results) => {
+                    for (key, mic) in results {
+                        cache.insert(key, mic);
+                    }
+                }
+                Err(_) => {
+                    warn!(
+                        "Symbol resolution timed out after {}s; leaving {} symbol(s) unresolved (MIC will be resolved during sync)",
+                        SYMBOL_RESOLUTION_BUDGET_SECS,
+                        missing.len()
+                    );
+                }
+            }
+
+            // Any symbols not resolved within the budget default to None.
+            for (symbol, currency) in missing {
+                cache.entry((symbol, currency)).or_insert(None);
+            }
         }
 
         cache
@@ -832,6 +981,7 @@ impl ActivityService {
                     effective_instrument_type.as_ref(),
                     parsed_quote_mode,
                     quote_ccy_input.as_deref(),
+                    true,
                 )?;
             }
             None if activity
@@ -1052,9 +1202,13 @@ impl ActivityService {
         }
 
         // Normalize amounts to absolute values (direction is determined by activity type)
+        let signed_amount =
+            keeps_signed_amount(&activity.activity_type, resolved_asset_id.is_some());
         activity.quantity = activity.quantity.map(|v| v.abs());
         activity.unit_price = activity.unit_price.map(|v| v.abs());
-        activity.amount = activity.amount.map(|v| v.abs());
+        activity.amount = activity
+            .amount
+            .map(|v| if signed_amount { v } else { v.abs() });
         activity.fee = activity.fee.map(|v| v.abs());
 
         // Normalize minor currency units (e.g., GBp -> GBP) and convert amounts
@@ -1213,6 +1367,7 @@ impl ActivityService {
                     effective_instrument_type.as_ref(),
                     parsed_quote_mode,
                     quote_ccy_input.as_deref(),
+                    true,
                 )?;
             }
             None if activity
@@ -1417,9 +1572,13 @@ impl ActivityService {
         }
 
         // Normalize amounts to absolute values (direction is determined by activity type)
+        let signed_amount =
+            keeps_signed_amount(&activity.activity_type, resolved_asset_id.is_some());
         activity.quantity = activity.quantity.map(|v| v.map(|d| d.abs()));
         activity.unit_price = activity.unit_price.map(|v| v.map(|d| d.abs()));
-        activity.amount = activity.amount.map(|v| v.map(|d| d.abs()));
+        activity.amount = activity
+            .amount
+            .map(|v| v.map(|d| if signed_amount { d } else { d.abs() }));
         activity.fee = activity.fee.map(|v| v.map(|d| d.abs()));
 
         // Normalize minor currency units
@@ -1590,6 +1749,10 @@ impl ActivityService {
         let quote_lookup_symbol = normalized_symbol.clone();
 
         if !allow_live_resolution {
+            // Bulk CSV imports defer exchange-MIC resolution to the sync step, mirroring
+            // the import pre-check which only warns on a missing MIC. The interactive
+            // Save flow still enforces a MIC for market equities.
+            let require_exchange_mic = matches!(mode, PreparationMode::Save);
             self.asset_service.validate_persisted_symbol_metadata(
                 normalized_symbol.as_str(),
                 activity.get_symbol_id(),
@@ -1597,6 +1760,7 @@ impl ActivityService {
                 instrument_type.as_ref(),
                 quote_mode,
                 quote_ccy_input.as_deref(),
+                require_exchange_mic,
             )?;
         }
 
@@ -2153,7 +2317,7 @@ impl ActivityServiceTrait for ActivityService {
                 effective_instrument_type.as_ref(),
                 Some(InstrumentType::Crypto | InstrumentType::Fx)
             );
-            let resolved_mic = if is_non_security { None } else { resolved_mic };
+            let mut resolved_mic = if is_non_security { None } else { resolved_mic };
             let normalized_symbol = if is_crypto {
                 parse_crypto_pair_symbol(base_symbol)
                     .map(|(base, _)| base)
@@ -2169,35 +2333,6 @@ impl ActivityServiceTrait for ActivityService {
                 .map(|m| m.to_uppercase() == "MANUAL")
                 .unwrap_or(false);
 
-            // Equities (Investment + Equity instrument) must have a resolved exchange MIC
-            let is_equity = effective_kind == AssetKind::Investment
-                && effective_instrument_type.as_ref() == Some(&InstrumentType::Equity);
-            if is_equity && resolved_mic.is_none() && !is_manual_quote {
-                activity.is_valid = false;
-                let mut errors = std::collections::HashMap::new();
-                errors.insert(
-                    "symbol".to_string(),
-                    vec![format!(
-                        "Could not find '{}' in market data. Please search for the correct ticker symbol.",
-                        &activity.symbol
-                    )],
-                );
-                activity.errors = Some(errors);
-                activities_with_status.push(activity);
-                continue;
-            }
-
-            // Store resolved data back on activity for import step
-            activity.exchange_mic = resolved_mic.clone();
-            activity.symbol = normalized_symbol.clone();
-            if activity.instrument_type.is_none() {
-                activity.instrument_type = effective_instrument_type
-                    .as_ref()
-                    .map(|it| it.as_db_str().to_string());
-            }
-
-            // Read-only: check if asset exists for name/currency enrichment
-            let mut asset_currency: Option<String> = None;
             let quote_ccy_input = if matches!(
                 effective_instrument_type,
                 Some(InstrumentType::Crypto | InstrumentType::Fx)
@@ -2216,19 +2351,103 @@ impl ActivityServiceTrait for ActivityService {
             } else {
                 None
             };
+
+            // If the asset already exists in portfolio, we can accept missing MIC for equity
+            // and bind the activity to that known symbol identity during import.
             let existing_id = self.find_existing_asset_id(
                 &normalized_symbol,
                 resolved_mic.as_deref(),
                 effective_instrument_type.as_ref(),
                 quote_ccy_input.as_deref(),
             );
-            if let Some(ref id) = existing_id {
-                if let Ok(asset) = self.asset_service.get_asset_by_id(id) {
-                    activity.symbol_name = asset.name;
-                    asset_currency = Some(asset.quote_ccy.clone());
-                } else {
-                    activity.symbol_name = Some(normalized_symbol.clone());
+
+            let existing_asset = existing_id
+                .as_ref()
+                .and_then(|id| self.asset_service.get_asset_by_id(id).ok());
+
+            // Reuse known portfolio asset identity when market-data lookup did not return a MIC.
+            if resolved_mic.is_none() {
+                if let Some(asset) = existing_asset.as_ref() {
+                    resolved_mic = asset.instrument_exchange_mic.clone();
                 }
+            }
+
+            // Equities (Investment + Equity instrument) must have a resolved exchange MIC
+            let is_equity = effective_kind == AssetKind::Investment
+                && effective_instrument_type.as_ref() == Some(&InstrumentType::Equity);
+            if is_equity && resolved_mic.is_none() && !is_manual_quote && existing_id.is_none() {
+                // Distinguish a symbol the user has explicitly resolved (via the
+                // symbol search, which fills in the instrument name) from a raw,
+                // still-unrecognized CSV symbol. When the user has resolved it we
+                // must not block the import just because the exchange MIC could
+                // not be confirmed right now (e.g. the market-data provider is
+                // temporarily throttled): the MIC is best-effort at import time
+                // and is re-resolved during portfolio sync. This mirrors the
+                // apply path (`validate_import_activities_for_apply`), which only
+                // warns in this case. Unresolved symbols still surface a blocking
+                // error so they appear in the "unrecognized symbols" panel.
+                let user_resolved = activity
+                    .symbol_name
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|name| !name.is_empty());
+
+                if user_resolved {
+                    Self::add_activity_warning(
+                        &mut activity,
+                        "exchangeMic",
+                        "Exchange could not be confirmed for this symbol. It will be resolved during sync; verify the ticker if quotes do not load.",
+                    );
+                    // The exchange MIC is unresolved, most likely because the
+                    // market-data provider is temporarily unavailable. Do NOT fall
+                    // through to the per-activity provider currency lookup below:
+                    // resolving many such symbols sequentially would issue one slow
+                    // provider request each and can exceed the server request
+                    // timeout. Seed the quote currency from the row/account currency
+                    // instead; the precise quote currency is resolved during sync.
+                    if Self::normalize_quote_ccy(activity.quote_ccy.as_deref()).is_none() {
+                        let fallback_ccy = if activity.currency.trim().is_empty() {
+                            account_currency.clone()
+                        } else {
+                            activity.currency.trim().to_string()
+                        };
+                        activity.quote_ccy = Some(fallback_ccy);
+                    }
+                } else {
+                    activity.is_valid = false;
+                    let mut errors = std::collections::HashMap::new();
+                    errors.insert(
+                        "symbol".to_string(),
+                        vec![format!(
+                            "Could not find '{}' in market data. Please search for the correct ticker symbol.",
+                            &activity.symbol
+                        )],
+                    );
+                    activity.errors = Some(errors);
+                    activities_with_status.push(activity);
+                    continue;
+                }
+            }
+
+            // Store resolved data back on activity for import step
+            activity.exchange_mic = resolved_mic.clone();
+            activity.symbol = normalized_symbol.clone();
+            if activity.instrument_type.is_none() {
+                activity.instrument_type = effective_instrument_type
+                    .as_ref()
+                    .map(|it| it.as_db_str().to_string());
+            }
+
+            // Read-only: check if asset exists for name/currency enrichment
+            let mut asset_currency: Option<String> = None;
+            if let Some(asset) = existing_asset {
+                activity.symbol_name = asset.name;
+                asset_currency = Some(asset.quote_ccy.clone());
+                if activity.quote_mode.is_none() {
+                    activity.quote_mode = Some(asset.quote_mode.as_db_str().to_string());
+                }
+            } else if existing_id.is_some() {
+                activity.symbol_name = Some(normalized_symbol.clone());
             } else {
                 activity.symbol_name = Some(normalized_symbol.clone());
             }
@@ -3083,9 +3302,13 @@ impl ActivityService {
             }
 
             // Normalize amounts to absolute values (direction is determined by activity type)
+            let signed_amount =
+                keeps_signed_amount(&activity.activity_type, resolved_asset_id.is_some());
             activity.quantity = activity.quantity.map(|v| v.abs());
             activity.unit_price = activity.unit_price.map(|v| v.abs());
-            activity.amount = activity.amount.map(|v| v.abs());
+            activity.amount = activity
+                .amount
+                .map(|v| if signed_amount { v } else { v.abs() });
             activity.fee = activity.fee.map(|v| v.abs());
 
             // Normalize minor currency units (e.g., GBp -> GBP) and convert amounts

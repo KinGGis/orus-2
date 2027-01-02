@@ -35,10 +35,12 @@ pub async fn get_holdings(
     Query(q): Query<HoldingsQuery>,
 ) -> ApiResult<Json<Vec<Holding>>> {
     let base = state.base_currency.read().unwrap().clone();
+    tracing::info!("get_holdings called for account_id={}, base={}", q.account_id, base);
     let holdings = state
         .holdings_service
         .get_holdings(&q.account_id, &base)
         .await?;
+    tracing::info!("get_holdings returning {} holdings for account {}", holdings.len(), q.account_id);
     Ok(Json(holdings))
 }
 
@@ -135,6 +137,13 @@ pub async fn get_portfolio_allocations(
     State(state): State<Arc<AppState>>,
     Query(q): Query<HoldingsQuery>,
 ) -> ApiResult<Json<PortfolioAllocations>> {
+    #[cfg(any(feature = "connect-sync", feature = "device-sync"))]
+    if let Some(allocations) =
+        crate::api::ibkr::allocations_override(&state, &q.account_id).await
+    {
+        return Ok(Json(allocations));
+    }
+
     let base = state.base_currency.read().unwrap().clone();
     let allocations = state
         .allocation_service
@@ -358,6 +367,7 @@ pub async fn save_manual_holdings_handler(
             name: holding.name,
             data_source: holding.data_source,
             asset_kind: holding.asset_kind,
+            instrument_type: holding.instrument_type,
         });
     }
 
@@ -610,6 +620,7 @@ async fn import_single_snapshot_impl(
             name: None,
             data_source: None,
             asset_kind: None,
+            instrument_type: None,
         });
     }
 

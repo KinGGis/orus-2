@@ -7,6 +7,8 @@
 pub mod broker;
 pub mod broker_ingest;
 pub mod client;
+#[cfg(feature = "broker")]
+pub mod ibkr;
 pub mod platform;
 pub mod token_lifecycle;
 
@@ -21,6 +23,9 @@ pub use broker::{
     SyncResult, SyncStatus, UserInfo, UserTeam,
 };
 
+#[cfg(feature = "broker")]
+pub use ibkr::{IbkrMcpClient, IbkrTokenManager, IbkrTokenStore};
+
 // Re-export the HTTP client and public functions
 pub use client::{fetch_subscription_plans_public, ConnectApiClient, DEFAULT_CLOUD_API_URL};
 pub use token_lifecycle::{
@@ -29,8 +34,9 @@ pub use token_lifecycle::{
 };
 
 pub use broker_ingest::{
+    BrokerSnapshotKind, BrokerSnapshotMetric, BrokerSnapshotRepositoryTrait, BrokerSnapshotSide,
     BrokerSyncState, BrokerSyncStateRepositoryTrait, CoreImportRunRepositoryAdapter, ImportRun,
     ImportRunMode, ImportRunRepositoryTrait, ImportRunStatus, ImportRunSummary, ImportRunType,
-    ReviewMode,
+    NewBrokerSnapshot, ReviewMode, StoredBrokerSnapshot,
 };
 pub use platform::Platform;

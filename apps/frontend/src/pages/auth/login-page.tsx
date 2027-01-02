@@ -36,13 +36,13 @@ export function LoginPage() {
           <CardHeader className="space-y-4 text-center">
             <div className="flex justify-center">
               <img
-                src="/logo-vantage.png"
-                alt="Wealthfolio logo vantage"
+                src="/logo-gold.png"
+                alt="Orus logo"
                 className="h-16 w-16 sm:h-20 sm:w-20"
               />
             </div>
             <div className="space-y-2">
-              <CardTitle>Wealthfolio</CardTitle>
+              <CardTitle>Orus</CardTitle>
               <CardDescription>Your private portfolio tracker.</CardDescription>
             </div>
           </CardHeader>

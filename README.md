@@ -1,12 +1,12 @@
 <div align="center">
-  <a href="https://github.com/afadil/wealthfolio">
-    <img src="apps/frontend/public/logo.svg" alt="Logo" width="80" height="80">
+  <a href="https://github.com/KinGGis/orus-2">
+    <img src="apps/frontend/public/logo-gold.png" alt="Orus logo" width="80" height="80">
   </a>
 
-  <h3 align="center">Wealthfolio</h3>
+  <h3 align="center">Orus</h3>
 
   <p align="center">
-    A Beautiful and Boring Desktop Investment Tracker
+    An investment platform by DualForce Capital, forked from Wealthfolio
     <br />
     <br />
     <a href="https://wealthfolio.app">Website</a>
@@ -45,8 +45,6 @@
 Data Storage. No Subscriptions, No Cloud.
 
 Visit the app website at [Wealthfolio App](https://wealthfolio.app/).
-
-![Screenshot](apps/frontend/public/screenshot.webp)
 
 ### ✨ Key Features
 
@@ -697,7 +695,7 @@ Contributions are welcome! Please follow these steps:
 This project is licensed under the AGPL-3.0 license. See the `LICENSE` file for
 details.
 
-Brand assets in `assets/brand/` are trademarks; see
+Orus uses its own logo. For the upstream Wealthfolio trademark policy, see
 [TRADEMARKS.md](TRADEMARKS.md).
 
 ---

@@ -459,6 +459,7 @@ mod tests {
                 notes: None,
                 pricing_mode: "MARKET".to_string(),
                 preferred_provider: None,
+                instrument_type: None,
                 classifications: None,
             })
         } else {

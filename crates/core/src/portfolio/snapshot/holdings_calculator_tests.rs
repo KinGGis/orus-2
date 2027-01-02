@@ -1126,6 +1126,53 @@ mod tests {
     }
 
     #[test]
+    fn test_cash_adjustment_is_signed_value_change_not_flow() {
+        let mock_fx_service = Arc::new(MockFxService::new());
+        let target_date_str = "2025-03-07";
+        let target_date = NaiveDate::from_str(target_date_str).unwrap();
+        let account_currency = "USD";
+
+        let base_currency = Arc::new(RwLock::new(account_currency.to_string()));
+        let calculator = create_calculator(mock_fx_service, base_currency);
+
+        let mut previous_snapshot =
+            create_initial_snapshot("acc_adj", account_currency, "2025-03-06");
+        previous_snapshot
+            .cash_balances
+            .insert(account_currency.to_string(), dec!(1000.00));
+        previous_snapshot.net_contribution = dec!(1000.00);
+        previous_snapshot.net_contribution_base = dec!(1000.00);
+
+        let loss = create_cash_activity(
+            "act_adj_loss",
+            ActivityType::Adjustment,
+            dec!(-69.58),
+            dec!(0),
+            "USD",
+            target_date_str,
+        );
+        let gain = create_cash_activity(
+            "act_adj_gain",
+            ActivityType::Adjustment,
+            dec!(10.00),
+            dec!(0),
+            "USD",
+            target_date_str,
+        );
+
+        let result =
+            calculator.calculate_next_holdings(&previous_snapshot, &[loss, gain], target_date);
+        assert!(result.is_ok(), "Calculation failed: {:?}", result.err());
+        let next_state = result.unwrap().snapshot;
+
+        assert_eq!(
+            next_state.cash_balances.get(account_currency),
+            Some(&dec!(940.42))
+        );
+        assert_eq!(next_state.net_contribution, dec!(1000.00));
+    }
+
+    #[test]
     fn test_transfer_out_with_negative_amount_from_csv_import() {
         let mock_fx_service = Arc::new(MockFxService::new());
         let target_date_str = "2025-03-10";

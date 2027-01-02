@@ -120,7 +120,9 @@ impl DomainEventSink for WebDomainEventSink {
     fn emit(&self, event: DomainEvent) {
         // Send is non-blocking. If the channel is full or closed, we drop the event.
         // This is intentional - domain events are best-effort.
+        super::work_started(1);
         if let Err(e) = self.tx.send(event) {
+            super::work_done(1);
             tracing::warn!("Failed to emit domain event: {}", e);
         }
     }

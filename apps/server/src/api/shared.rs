@@ -77,10 +77,12 @@ pub struct PortfolioJobConfig {
 
 /// Enqueue a background portfolio job that will publish SSE events as it runs.
 pub fn enqueue_portfolio_job(state: Arc<AppState>, config: PortfolioJobConfig) {
+    crate::domain_events::work_started(1);
     tokio::spawn(async move {
         if let Err(err) = process_portfolio_job(state, config).await {
             tracing::error!("Portfolio job failed: {}", err);
         }
+        crate::domain_events::work_done(1);
     });
 }
 
@@ -159,6 +161,43 @@ pub async fn process_portfolio_job(
         }
     } else {
         tracing::debug!("Skipping market sync (MarketSyncMode::None)");
+    }
+
+    // Materialize past coupons for INTERNAL_YTM bonds BEFORE snapshots are
+    // recalculated, so newly inserted INTEREST activities are picked up by
+    // the same recalculation pass and contribute to realized P&L.
+    let today = chrono::Utc::now().date_naive();
+    match wealthfolio_core::portfolio::bond_coupons::materialize_bond_coupons(
+        state.asset_service.clone(),
+        state.activity_service.clone(),
+        state.snapshot_repository.clone(),
+        today,
+    )
+    .await
+    {
+        Ok(0) => tracing::debug!("bond_coupons: no new coupons to materialize"),
+        Ok(n) => tracing::info!("bond_coupons: materialized {} new INTEREST activities", n),
+        Err(err) => tracing::warn!("bond_coupons: materialization failed: {}", err),
+    }
+
+    // Same for private loans: refresh their schedules and settle the flows
+    // due, generating the activities not booked yet.
+    if let (Some(schedules), Some(fixings)) = (
+        state.debt_schedule_repository.clone(),
+        state.rate_fixing_repository.clone(),
+    ) {
+        if let Err(err) = wealthfolio_core::private_debt::sync_private_debt(
+            state.asset_service.clone(),
+            state.activity_service.clone(),
+            state.quote_service.clone(),
+            schedules,
+            fixings,
+            today,
+        )
+        .await
+        {
+            tracing::warn!("private_debt: schedule sync failed: {}", err);
+        }
     }
 
     event_bus.publish(ServerEvent::new(PORTFOLIO_UPDATE_START));
