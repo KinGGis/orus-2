@@ -4,18 +4,12 @@ This setup matches the current state of the repository:
 
 - frontend deployed separately on Vercel
 - backend deployed on Render from the existing Dockerfile
-- one shared backend for both test and prod frontends
-- Preview and Production on Vercel can reuse the same backend and the same environment variables
+- separate Render backends for preview and production
+- one Vercel project with environment-specific API routing
 
 ## Why this shape
 
-The web backend is currently wired to SQLite via `WF_DB_PATH`, not to the in-progress PostgreSQL storage layer. That means two separate Render backends would not naturally share the same Wealthfolio data store.
-
-The frontend also uses relative API paths such as `/api/v1/...` and same-origin cookie auth. Because of that, the shortest safe deployment path is:
-
-- one Render backend
-- one Vercel project
-- Vercel `Preview` and `Production` both proxy `/api/*` and `/docs/*` to the same Render backend
+The frontend uses relative API paths such as `/api/v1/...` and same-origin cookie auth. Vercel routes `/api/*` and `/docs/*` to the Render backend for the deployment environment. The two backends share data only if configured to use the same PostgreSQL database.
 
 ## Git shape
 
@@ -92,9 +86,7 @@ The frontend expects same-origin API access. Keep that behavior in production by
 - `/api/*`
 - `/docs/*`
 
-An example config is provided in `vercel.json.example`.
-
-Replace `YOUR-RENDER-BACKEND.onrender.com` with the actual Render URL, then use that content in Vercel project configuration.
+`vercel.json` routes the configured production domains to `orus-2.onrender.com`. Other domains, including preview and deployment-specific URLs, use `orus-2-1.onrender.com`. Add any new production domain to the rules in both Vercel configuration files before using it.
 
 ## First rollout sequence
 
@@ -108,16 +100,7 @@ Replace `YOUR-RENDER-BACKEND.onrender.com` with the actual Render URL, then use 
 
 ## What is and is not shared today
 
-Shared today:
-
-- Render-backed Wealthfolio SQLite data for all Vercel frontends pointing to that backend
-- Orus Supabase-backed runtime dependencies already used by `orus-integration`
-
-Not shared today:
-
-- Wealthfolio core data across multiple independent Render backends
-
-That limitation disappears only once the web backend uses the PostgreSQL storage integration instead of the SQLite storage path.
+Sharing depends on each Render service's database and Supabase configuration. SQLite files on separate services are not shared; PostgreSQL data is shared when both services use the same database.
 
 ## Revolut transaction legs
 
