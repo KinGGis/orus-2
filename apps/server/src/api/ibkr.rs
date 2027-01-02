@@ -25,7 +25,7 @@ use wealthfolio_connect::broker_ingest::{compare_valuations, BrokerSnapshotKind}
 use wealthfolio_connect::ibkr::{
     account_summary_snapshot, allocation_snapshot, build_authorize_url, generate_pkce,
     generate_state, http_client, map_allocations, parse_allocations, performance_snapshot,
-    register_client, security_type_for, IbkrMcpClient, IbkrTokenManager, IbkrTokenStore,
+    register_client, security_type_for, FlexConfig, IbkrMcpClient, IbkrTokenManager, IbkrTokenStore,
     IBKR_ACCOUNT_ID,
 };
 use wealthfolio_core::assets::InstrumentType;
@@ -59,6 +59,10 @@ const IBKR_CLIENT_REDIRECT_URI_KEY: &str = "ibkr_client_redirect_uri";
 /// Client id of the in-flight authorization, promoted only once the exchange
 /// succeeds so a failed attempt never orphans the existing grant.
 const IBKR_AUTH_CLIENT_ID_KEY: &str = "ibkr_auth_client_id";
+/// Flex Web Service token and Activity Flex Query id, set by the user in the
+/// IBKR settings; they are the only source of IBKR cash movements.
+const IBKR_FLEX_TOKEN_KEY: &str = "ibkr_flex_token";
+const IBKR_FLEX_QUERY_ID_KEY: &str = "ibkr_flex_query_id";
 
 /// Adapts the application secret store to the token store the IBKR client needs.
 struct SecretStoreTokens {
@@ -103,6 +107,24 @@ pub(crate) fn create_ibkr_client(state: &AppState) -> ApiResult<IbkrMcpClient> {
     }
 
     Ok(IbkrMcpClient::new(http_client(), tokens))
+}
+
+/// Attach the Flex Web Service credentials when both are configured. Only the
+/// sync uses them: fetching a Flex report takes tens of seconds.
+fn with_flex_config(state: &AppState, client: IbkrMcpClient) -> ApiResult<IbkrMcpClient> {
+    let token = state.secret_store.get_secret(IBKR_FLEX_TOKEN_KEY)?;
+    let query_id = state.secret_store.get_secret(IBKR_FLEX_QUERY_ID_KEY)?;
+    Ok(match (token, query_id) {
+        (Some(token), Some(query_id))
+            if !token.trim().is_empty() && !query_id.trim().is_empty() =>
+        {
+            client.with_flex(FlexConfig {
+                token: token.trim().to_string(),
+                query_id: query_id.trim().to_string(),
+            })
+        }
+        _ => client,
+    })
 }
 
 // ============================================================================
@@ -580,7 +602,7 @@ pub(crate) async fn sync_ibkr(
 
     // Validate the connection while the caller is still listening: an expired
     // or missing authorization is the one failure worth reporting synchronously.
-    let client = create_ibkr_client(&state)?;
+    let client = with_flex_config(&state, create_ibkr_client(&state)?)?;
 
     if IBKR_SYNC_RUNNING
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)

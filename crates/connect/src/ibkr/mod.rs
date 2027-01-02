@@ -7,6 +7,7 @@
 pub mod allocation;
 pub mod classification;
 pub mod client;
+pub mod flex;
 pub mod mcp;
 pub mod models;
 pub mod oauth;
@@ -17,6 +18,7 @@ pub use client::{
     security_type_for, IbkrMcpClient, IbkrNavHistory, IbkrPriceBar, IBKR_ACCOUNT_ID,
     IBKR_CONNECTION_ID, IBKR_SOURCE_SYSTEM,
 };
+pub use flex::FlexConfig;
 pub use mcp::McpClient;
 pub use oauth::{
     build_authorize_url, describe_transport_error, generate_pkce, generate_state, http_client,

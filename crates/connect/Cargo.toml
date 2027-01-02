@@ -22,6 +22,7 @@ base64 = "0.22"
 
 # OAuth PKCE (IBKR MCP)
 sha2 = { workspace = true }
+quick-xml = "0.38"
 rand = { workspace = true }
 
 [features]

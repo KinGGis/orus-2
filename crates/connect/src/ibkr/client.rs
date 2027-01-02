@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 use wealthfolio_core::assets::InstrumentType;
 use wealthfolio_core::errors::{Error, Result};
 
+use super::flex::{fetch_cash_activities, FlexConfig};
 use super::mcp::McpClient;
 use super::models::{
     IbkrAccountSummary, IbkrBalancesResponse, IbkrPerformanceAccount, IbkrPerformanceResponse,
@@ -265,14 +266,26 @@ pub struct IbkrMcpClient {
     /// deduplicated result keeps a paginated sync from refetching all of them
     /// on every page.
     trades_cache: Mutex<Option<Vec<AccountUniversalActivity>>>,
+    http: reqwest::Client,
+    /// Optional Flex Web Service credentials, the only source of IBKR cash
+    /// movements (dividends, withholding tax, interest, fees).
+    flex: Option<FlexConfig>,
 }
 
 impl IbkrMcpClient {
     pub fn new(http: reqwest::Client, tokens: Arc<IbkrTokenManager>) -> Self {
         Self {
-            mcp: McpClient::new(http, tokens),
+            mcp: McpClient::new(http.clone(), tokens),
             trades_cache: Mutex::new(None),
+            http,
+            flex: None,
         }
+    }
+
+    /// Also import cash movements from the given Flex query during syncs.
+    pub fn with_flex(mut self, config: FlexConfig) -> Self {
+        self.flex = Some(config);
+        self
     }
 
     /// Obtain an access token, touching only IBKR's token endpoint.
@@ -488,7 +501,18 @@ impl IbkrMcpClient {
             windows.push((period, fetched));
         }
 
-        let activities = merge_trade_windows(windows)?;
+        let mut activities = merge_trade_windows(windows)?;
+
+        // Best effort: a Flex outage must not cost the trades and positions.
+        if let Some(config) = &self.flex {
+            match fetch_cash_activities(&self.http, config).await {
+                Ok(cash) => {
+                    activities.extend(cash);
+                    activities.sort_by(|a, b| a.trade_date.cmp(&b.trade_date));
+                }
+                Err(e) => log::warn!("IBKR Flex: cash movements not imported: {e}"),
+            }
+        }
 
         *self.trades_cache.lock().await = Some(activities.clone());
         Ok(activities)
